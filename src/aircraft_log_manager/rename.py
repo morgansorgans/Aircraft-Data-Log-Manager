@@ -30,6 +30,50 @@ from aircraft_log_manager.models import LogInfo
 
 DEFAULT_TEMPLATE = "{start:%Y-%m-%d_%H-%M-%S}_{vehicle}"
 
+
+@dataclass(frozen=True)
+class Token:
+    """A building block the rename window offers as a button."""
+
+    label: str
+    text: str
+    group: str
+    tip: str = ""
+
+
+TOKENS: list[Token] = [
+    Token("Date", "{date}", "Date & time", "Start date, YYYY-MM-DD"),
+    Token("Time", "{time}", "Date & time", "Start time, HH-MM-SS"),
+    Token("Date + time", "{start:%Y-%m-%d_%H-%M-%S}", "Date & time", "YYYY-MM-DD_HH-MM-SS"),
+    Token("Compact date", "{start:%Y%m%d}", "Date & time", "YYYYMMDD"),
+    Token("Year", "{start:%Y}", "Date & time"),
+    Token("Month", "{start:%m}", "Date & time", "01-12"),
+    Token("Month name", "{start:%b}", "Date & time", "Jan, Feb, ..."),
+    Token("Day", "{start:%d}", "Date & time", "01-31"),
+    Token("Hour", "{start:%H}", "Date & time", "00-23"),
+    Token("Minute", "{start:%M}", "Date & time"),
+    Token("Vehicle", "{vehicle}", "Aircraft & file", "e.g. ArduCopter, PX4"),
+    Token("Firmware", "{firmware}", "Aircraft & file", "e.g. V4.5.1"),
+    Token("Log type", "{type}", "Aircraft & file", "bin, tlog or ulg"),
+    Token("Original name", "{name}", "Aircraft & file", "The current file name without extension"),
+    Token("Counter 1, 2, 3", "{index}", "Aircraft & file", "Position in the selection"),
+    Token("Counter 001", "{index:03d}", "Aircraft & file", "Position in the selection, zero padded"),
+    Token("_", "_", "Separators", "Underscore"),
+    Token("-", "-", "Separators", "Dash"),
+    Token("space", " ", "Separators", "Space"),
+]
+
+PRESETS: dict[str, str] = {
+    "Date + time + vehicle": DEFAULT_TEMPLATE,
+    "Date + vehicle + counter": "{date}_{vehicle}_{index:03d}",
+    "Date + time": "{start:%Y-%m-%d_%H-%M-%S}",
+    "Vehicle + date + time": "{vehicle}_{start:%Y-%m-%d_%H-%M-%S}",
+    "Compact date + time + log type": "{start:%Y%m%d_%H%M%S}_{type}",
+    "Date + original name": "{date}_{name}",
+    "Keep original name": "{name}",
+    "Counter only": "log_{index:03d}",
+}
+
 _INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
@@ -92,6 +136,14 @@ def _fields(log: LogInfo, index: int, local_time: bool) -> _Fields:
         vehicle=log.vehicle,
         firmware=log.firmware,
     )
+
+
+def preview_name(template: str, log: LogInfo, index: int = 1, local_time: bool = False) -> str | None:
+    """What *template* produces for one log (without prefix/suffix/extension), or None if it can't."""
+    try:
+        return (template or "{name}").format_map(_fields(log, index, local_time))
+    except (_MissingField, KeyError, ValueError, IndexError, AttributeError):
+        return None
 
 
 def plan_renames(

@@ -76,3 +76,23 @@ def test_sanitize_filename():
     assert sanitize_filename('a:b*c?"d') == "a_b_c__d"
     assert sanitize_filename("CON") == "_CON"
     assert sanitize_filename("name. ") == "name"
+
+
+def test_every_token_and_preset_is_valid(tmp_path):
+    from aircraft_log_manager.rename import PRESETS, TOKENS, preview_name
+
+    log = make_log(tmp_path / "a.bin")
+    for token in TOKENS:
+        assert preview_name(token.text, log) is not None, token
+    for name, template in PRESETS.items():
+        [item] = plan_renames([log], template)
+        assert item.status in (Status.OK, Status.UNCHANGED), name
+
+
+def test_preview_name(tmp_path):
+    from aircraft_log_manager.rename import preview_name
+
+    log = make_log(tmp_path / "a.bin")
+    assert preview_name("{start:%Y}_{vehicle}", log) == "2024_ArduCopter"
+    assert preview_name("{nope}", log) is None
+    assert preview_name("{date}", make_log(tmp_path / "b.bin", start=None)) is None
