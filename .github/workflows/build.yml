@@ -35,9 +35,14 @@ jobs:
 
       - name: Check the packaged app starts
         shell: pwsh
+        timeout-minutes: 5
         run: |
+          $env:ALM_SELF_TEST_LOG = "$PWD\self-test.log"
           $p = Start-Process -FilePath dist/AircraftLogManager/AircraftLogManager.exe `
-                -ArgumentList "--self-test" -PassThru -Wait
+                -ArgumentList "--self-test" -PassThru
+          $null = $p.Handle  # needed for ExitCode to be filled in
+          if (-not $p.WaitForExit(120000)) { $p.Kill($true); Write-Host "Killed after 2 minutes" }
+          if (Test-Path self-test.log) { Get-Content self-test.log }
           if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
 
       - name: Zip the app
