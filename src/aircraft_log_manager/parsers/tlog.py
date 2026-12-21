@@ -8,7 +8,7 @@ from pathlib import Path
 from pymavlink import mavutil
 
 from aircraft_log_manager.models import LogInfo
-from aircraft_log_manager.parsers._track import downsample, parse_vehicle_banner, valid_latlon
+from aircraft_log_manager.parsers._track import FlightStats, parse_board_uid, parse_vehicle_banner
 
 _MAV_TYPES = {
     1: "Plane",
@@ -29,43 +29,103 @@ _MAV_TYPES = {
 _MAV_AUTOPILOT = {3: "ArduPilot", 12: "PX4"}
 
 
+_TYPES = [
+    "GPS_RAW_INT",
+    "HEARTBEAT",
+    "STATUSTEXT",
+    "SYS_STATUS",
+    "BATTERY_STATUS",
+    "PARAM_VALUE",
+    "AUTOPILOT_VERSION",
+]
+_GCS_TYPE = 6
+_INVALID_AUTOPILOT = 8
+
+
 def parse_tlog(path: Path, info: LogInfo) -> None:
     conn = mavutil.mavlink_connection(str(path), dialect="ardupilotmega", robust_parsing=True)
-    points: list[tuple[float, float]] = []
-    first_ts = last_ts = None
+    stats = FlightStats()
+    params: dict[str, float] = {}
+    version_uid: str | None = None
     try:
         while True:
-            m = conn.recv_match(type=["GPS_RAW_INT", "HEARTBEAT", "STATUSTEXT"])
+            m = conn.recv_match(type=_TYPES)
             if m is None:
                 break
             mtype = m.get_type()
             if mtype == "GPS_RAW_INT":
                 if m.fix_type < 3:
                     continue
-                lat, lon = m.lat / 1e7, m.lon / 1e7
-                if not valid_latlon(lat, lon):
-                    continue
-                points.append((lat, lon))
                 # A .tlog stores the ground station's wall-clock time with every packet.
-                if first_ts is None:
-                    first_ts = m._timestamp
-                last_ts = m._timestamp
-            elif mtype == "HEARTBEAT" and info.vehicle is None:
-                # Ignore heartbeats from the ground station itself (type 6 = GCS).
-                if m.type != 6 and m.autopilot in _MAV_AUTOPILOT:
+                stats.add_fix(
+                    m.lat / 1e7,
+                    m.lon / 1e7,
+                    m._timestamp,
+                    m.alt / 1000,
+                    None if m.vel == 65535 else m.vel / 100,
+                )
+            elif mtype == "HEARTBEAT":
+                # Ignore heartbeats from the ground station itself.
+                if m.type == _GCS_TYPE or m.autopilot == _INVALID_AUTOPILOT:
+                    continue
+                if info.vehicle is None and m.autopilot in _MAV_AUTOPILOT:
                     autopilot = _MAV_AUTOPILOT[m.autopilot]
                     frame = _MAV_TYPES.get(m.type, "")
                     info.vehicle = f"Ardu{frame}" if autopilot == "ArduPilot" and frame else autopilot
-            elif mtype == "STATUSTEXT" and info.firmware is None:
-                vehicle, fw = parse_vehicle_banner(str(m.text))
-                if vehicle:
-                    info.vehicle, info.firmware = vehicle, fw
+                try:
+                    mode = mavutil.mode_string_v10(m).upper()
+                except Exception:
+                    mode = None
+                if mode and not mode.startswith("MODE("):  # "Mode(0x...)" = not a known mode
+                    stats.add_mode(mode)
+            elif mtype == "SYS_STATUS":
+                stats.add_battery(
+                    None if m.voltage_battery in (0, 65535) else m.voltage_battery / 1000,
+                    None if m.current_battery < 0 else m.current_battery / 100,
+                )
+            elif mtype == "BATTERY_STATUS":
+                if m.id == 0 and m.current_consumed >= 0:
+                    stats.add_battery(mah=m.current_consumed)
+            elif mtype == "PARAM_VALUE":
+                name = _text(m.param_id)
+                if name and name not in params:
+                    params[name] = float(m.param_value)
+            elif mtype == "AUTOPILOT_VERSION" and version_uid is None:
+                version_uid = _uid_from_version(m)
+            elif mtype == "STATUSTEXT":
+                text = _text(m.text)
+                if info.firmware is None:
+                    vehicle, fw = parse_vehicle_banner(text)
+                    if vehicle:
+                        info.vehicle, info.firmware = vehicle, fw
+                if info.aircraft_id is None:
+                    uid = parse_board_uid(text)
+                    if uid:
+                        info.board, info.aircraft_id = uid
     finally:
         conn.close()
 
-    if points:
-        info.latitude, info.longitude = points[0]
-        info.track = downsample(points)
-    if first_ts is not None:
-        info.start_time = datetime.fromtimestamp(first_ts, tz=timezone.utc)
-        info.end_time = datetime.fromtimestamp(last_ts, tz=timezone.utc)
+    if info.aircraft_id is None:
+        info.aircraft_id = version_uid
+    stats.apply(info)
+    info.params = params
+    if stats.first_ts is not None:
+        info.start_time = datetime.fromtimestamp(stats.first_ts, tz=timezone.utc)
+        info.end_time = datetime.fromtimestamp(stats.last_ts, tz=timezone.utc)
+
+
+def _text(value) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("ascii", "replace")
+    return str(value).split("\x00", 1)[0].strip()
+
+
+def _uid_from_version(m) -> str | None:
+    """The 12-byte STM32 unique ID in AUTOPILOT_VERSION, formatted like ArduPilot's boot message."""
+    uid2 = bytes(getattr(m, "uid2", b"") or b"")[:12]
+    if any(uid2):
+        h = uid2.hex().upper()
+        return f"{h[0:8]} {h[8:16]} {h[16:24]}"
+    if getattr(m, "uid", 0):
+        return f"{m.uid:016X}"
+    return None
