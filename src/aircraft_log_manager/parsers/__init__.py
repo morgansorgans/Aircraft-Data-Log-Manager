@@ -31,6 +31,9 @@ def parse_log(path: Path | str) -> LogInfo:
             info.error = "Unsupported file type"
         if info.error is None and not (info.start_time or info.vehicle or info.params or info.track):
             info.error = "No flight data found in this file"
+    except ImportError as exc:  # e.g. Smart App Control blocking numpy's unsigned files
+        reason = (str(exc).strip() or type(exc).__name__).splitlines()[-1]
+        info.error = f"Windows could not load a library needed to read this file type: {reason}"
     except Exception as exc:  # a corrupt log must not take the app down
         info.error = f"{type(exc).__name__}: {exc}"
     return info

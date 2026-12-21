@@ -18,6 +18,29 @@ A Windows desktop app for gathering, renaming and mapping drone / UAV flight log
 
 No Python or other installs are needed. Windows SmartScreen may warn that the app is from an unknown publisher because it isn't code-signed yet: click **More info → Run anyway**.
 
+If Windows says **Smart App Control** blocked it, there is no "Run anyway". Use the launcher below instead.
+
+## Run it with Smart App Control on
+
+`Start Aircraft Log Manager.bat` runs the app from its source code, using Python (which is signed) instead of the unsigned `.exe`.
+
+1. Download the [source zip](../../archive/refs/heads/main.zip). (Each release and each build under Actions also has one, named `AircraftLogManager-<version>-python`.)
+2. **Before extracting**, right-click the zip → **Properties** → tick **Unblock** → **OK**. Smart App Control refuses to open any `.bat` that is marked as downloaded from the internet, and this removes the mark.
+3. Right-click the zip → **Extract All…**, open the extracted folder and double-click **`Start Aircraft Log Manager.bat`**.
+
+The first run installs Python 3.14 for your user account if you don't have Python 3.12 to 3.14, then downloads the libraries (about 300 MB) and opens the app. Later runs open the app straight away. You can drop log files or folders onto the `.bat` to open them.
+
+The libraries are kept in `%LOCALAPPDATA%\AircraftLogManager`, so you can replace the app folder with a newer one without downloading them again. Delete that folder to undo the setup.
+
+**What may still be blocked.** Smart App Control also checks each library file. The window and map library (PySide6) is signed. These are not signed, so Windows allows them only if Microsoft's cloud service already knows them as safe:
+
+| Library | If Windows blocks it |
+| --- | --- |
+| numpy | PX4 `.ulg` logs can't be read. `.bin` and `.tlog` still work |
+| fastcrc, and pymavlink's fast indexer | Logs load more slowly |
+
+The first run tests each one and tells you which were blocked.
+
 ## Using it
 
 | To… | Do this |
@@ -117,7 +140,8 @@ src/aircraft_log_manager/
     rename_dialog.py   batch rename dialog with live preview
     map_view.py        embedded map (map_leaflet.html / map_google.html)
     vendor/leaflet/    bundled Leaflet map library (BSD-2-Clause)
-packaging/             PyInstaller build recipe
+Start Aircraft Log Manager.bat   runs from source, installing Python if needed
+packaging/             PyInstaller build recipe, and the scripts the .bat uses
 tests/                 pytest tests with tiny generated logs
 .github/workflows/     Windows test + build + release
 ```
