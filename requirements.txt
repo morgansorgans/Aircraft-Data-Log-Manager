@@ -1,0 +1,4 @@
+# Runtime dependencies (also listed in pyproject.toml)
+PySide6>=6.6
+pymavlink>=2.4.40
+pyulog>=1.0

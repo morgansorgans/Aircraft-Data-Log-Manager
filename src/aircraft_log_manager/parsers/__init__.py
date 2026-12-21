@@ -1,0 +1,34 @@
+"""Log parsers. ``parse_log`` picks the right one from the file extension."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aircraft_log_manager.models import LogInfo, LogType
+from aircraft_log_manager.scanner import log_type_for
+
+
+def parse_log(path: Path | str) -> LogInfo:
+    """Read a log's summary. Never raises: problems are reported in ``LogInfo.error``."""
+    path = Path(path)
+    log_type = log_type_for(path)
+    info = LogInfo(path=path, log_type=log_type)
+    try:
+        info.size_bytes = path.stat().st_size
+        if log_type is LogType.DATAFLASH:
+            from aircraft_log_manager.parsers.dataflash import parse_dataflash
+
+            parse_dataflash(path, info)
+        elif log_type is LogType.TLOG:
+            from aircraft_log_manager.parsers.tlog import parse_tlog
+
+            parse_tlog(path, info)
+        elif log_type is LogType.ULOG:
+            from aircraft_log_manager.parsers.ulog import parse_ulog
+
+            parse_ulog(path, info)
+        else:
+            info.error = "Unsupported file type"
+    except Exception as exc:  # a corrupt log must not take the app down
+        info.error = f"{type(exc).__name__}: {exc}"
+    return info

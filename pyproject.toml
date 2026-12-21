@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aircraft-log-manager"
+version = "0.1.0"
+description = "Gather, rename and map ArduPilot / PX4 flight logs (.bin, .tlog, .ulg)."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6",
+    "pymavlink>=2.4.40",
+    "pyulog>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.6"]
+
+[project.gui-scripts]
+aircraft-log-manager = "aircraft_log_manager.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+aircraft_log_manager = ["ui/*.html", "ui/vendor/leaflet/*", "ui/vendor/leaflet/images/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
