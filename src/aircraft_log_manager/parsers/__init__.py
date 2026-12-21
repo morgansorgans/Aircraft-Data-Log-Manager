@@ -29,6 +29,8 @@ def parse_log(path: Path | str) -> LogInfo:
             parse_ulog(path, info)
         else:
             info.error = "Unsupported file type"
+        if info.error is None and not (info.start_time or info.vehicle or info.params or info.track):
+            info.error = "No flight data found in this file"
     except Exception as exc:  # a corrupt log must not take the app down
         info.error = f"{type(exc).__name__}: {exc}"
     return info

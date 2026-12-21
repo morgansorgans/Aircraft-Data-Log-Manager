@@ -1,10 +1,14 @@
-"""Main application window: log list on the left, map on the right."""
+"""Main application window: filters and the log list on the left, map and log details on the right."""
 
 from __future__ import annotations
 
+import csv
+import json
+import shutil
+from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, QSortFilterProxyModel, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -12,17 +16,24 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QSplitter,
     QTableView,
+    QVBoxLayout,
+    QWidget,
 )
 
 from aircraft_log_manager import APP_NAME, __version__
+from aircraft_log_manager.filters import PARAM_PREFIX, Rule
+from aircraft_log_manager.grouping import group_flights
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
 from aircraft_log_manager.scanner import find_logs
-from aircraft_log_manager.ui.log_table import SORT_ROLE, LogTableModel
+from aircraft_log_manager.ui.filter_panel import FilterPanel
+from aircraft_log_manager.ui.log_details import LogDetails
+from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
 from aircraft_log_manager.ui.rename_dialog import RenameDialog
 
@@ -49,7 +60,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {__version__}")
-        self.resize(1400, 800)
+        self.resize(1500, 850)
         self.setAcceptDrops(True)
         self.settings = QSettings()
         self.pool = QThreadPool.globalInstance()
@@ -57,25 +68,50 @@ class MainWindow(QMainWindow):
         self._total = 0
 
         self.model = LogTableModel(self)
-        self.proxy = QSortFilterProxyModel(self)
-        self.proxy.setSourceModel(self.model)
-        self.proxy.setSortRole(SORT_ROLE)
+        self.model.aircraft_names = self._load_aircraft_names()
+        self.proxy = LogFilterProxy(self.model, self)
+        self.model.checkedChanged.connect(self._on_checked_changed)
 
         self.table = QTableView()
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
+        self.table.sortByColumn(4, Qt.SortOrder.AscendingOrder)  # start time
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.horizontalHeader().setSectionsMovable(True)
+        self.table.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.horizontalHeader().customContextMenuRequested.connect(self._header_menu)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
         self.table.verticalHeader().setVisible(False)
         self.table.selectionModel().currentRowChanged.connect(self._on_current_changed)
+        self.table.keyPressEvent = self._table_key_press
+
+        self.filters = FilterPanel()
+        self.filters.changed.connect(self._apply_filter)
+
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.addWidget(self.filters)
+        left_layout.addWidget(self.table, 1)
 
         self.map = MapView(self.settings.value("map/google_api_key", ""))
+        self.details = LogDetails(self.model)
+        self.details.add_param_column.connect(self.add_param_column)
+        self.details.filter_on_param.connect(
+            lambda name, value: self.filters.add_rule(Rule(PARAM_PREFIX + name, "=", value))
+        )
+        right = QSplitter(Qt.Orientation.Vertical)
+        right.addWidget(self.map)
+        right.addWidget(self.details)
+        right.setSizes([520, 300])
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.table)
-        splitter.addWidget(self.map)
-        splitter.setSizes([800, 600])
+        splitter.addWidget(left)
+        splitter.addWidget(right)
+        splitter.setSizes([950, 550])
         self.setCentralWidget(splitter)
 
         self.progress = QProgressBar()
@@ -84,7 +120,15 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
         self.statusBar().showMessage("Add a folder or drop log files here to get started.")
 
+        self._map_timer = QTimer(self, singleShot=True, interval=300)
+        self._map_timer.timeout.connect(self._update_map)
+
         self._build_actions()
+        self._apply_default_columns()
+        for name in self._saved_param_columns():
+            self.model.add_param_column(name)
+        self.filters.restore(self.settings)
+        self._update_counts()
 
     # --- UI setup -------------------------------------------------------------
     def _build_actions(self) -> None:
@@ -92,13 +136,18 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         file_menu = self.menuBar().addMenu("&File")
         edit_menu = self.menuBar().addMenu("&Logs")
+        check_menu = self.menuBar().addMenu("&Check")
+        view_menu = self.menuBar().addMenu("&View")
         settings_menu = self.menuBar().addMenu("&Settings")
 
-        def action(text, slot, shortcut=None, menu=None, toolbar=True):
+        def action(text, slot, shortcut=None, menu=None, toolbar=True, tip=None):
             a = QAction(text, self)
             a.triggered.connect(slot)
             if shortcut:
                 a.setShortcut(QKeySequence(shortcut))
+            if tip:
+                a.setToolTip(tip)
+                a.setStatusTip(tip)
             if menu:
                 menu.addAction(a)
             if toolbar:
@@ -108,12 +157,108 @@ class MainWindow(QMainWindow):
         action("Add Folder…", self.add_folder, "Ctrl+Shift+O", file_menu)
         action("Add Files…", self.add_files, "Ctrl+O", file_menu)
         file_menu.addSeparator()
+        action("Copy Checked To Folder…", self.copy_checked, None, file_menu, toolbar=False)
+        action("Export List to CSV…", self.export_csv, "Ctrl+E", file_menu, toolbar=False,
+               tip="Save the logs shown in the list, with their stats and parameter columns, to a CSV file")
+        file_menu.addSeparator()
         action("Exit", self.close, "Ctrl+Q", file_menu, toolbar=False)
         tb.addSeparator()
-        action("Rename Selected…", self.rename_selected, "F2", edit_menu)
-        action("Remove from List", self.remove_selected, "Delete", edit_menu)
-        action("Clear List", self.clear, None, edit_menu)
+        action("Rename…", self.rename_selected, "F2", edit_menu,
+               tip="Rename the checked logs (or the selected rows if none are checked)")
+        action("Remove from List", self.remove_selected, "Delete", edit_menu, toolbar=False,
+               tip="Remove the selected rows (or the checked logs if none are selected) from the list")
+        action("Clear List", self.clear, None, edit_menu, toolbar=False)
+        edit_menu.addSeparator()
+        action("Name Aircraft…", self.name_aircraft, None, edit_menu, toolbar=False,
+               tip="Give the selected log's aircraft a friendly name")
+
+        tb.addSeparator()
+        action("Check Shown", self.check_shown, "Ctrl+Shift+A", check_menu,
+               tip="Tick every log that passes the current filters")
+        action("Uncheck All", self.uncheck_all, "Ctrl+Shift+D", check_menu)
+        action("Invert Shown", self.invert_shown, None, check_menu, toolbar=False)
+        check_menu.addSeparator()
+        action("Toggle Selected (Space)", self.toggle_selected, None, check_menu, toolbar=False)
+        action("Check Whole Flight", self.check_flight, None, check_menu, toolbar=False,
+               tip="Tick every log recorded during the same flight as the selected logs")
+
+        self.group_action = QAction("Group by Flight", self, checkable=True)
+        self.group_action.setToolTip("Sort logs by flight, with the .bin and .tlog of one flight next to each other")
+        self.group_action.toggled.connect(self.set_grouped)
+        tb.addAction(self.group_action)
+        view_menu.addAction(self.group_action)
+        action("Add Parameter Column…", self.ask_param_column, None, view_menu, toolbar=False)
+        view_menu.addAction("Columns…").setMenu(self._columns_menu())
+
         action("Google Maps API Key…", self.set_google_key, None, settings_menu, toolbar=False)
+
+    def _columns_menu(self) -> QMenu:
+        menu = QMenu("Columns", self)
+        menu.aboutToShow.connect(lambda: self._fill_columns_menu(menu))
+        return menu
+
+    def _fill_columns_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        header = self.table.horizontalHeader()
+        for i, col in enumerate(self.model.columns):
+            if i == 0:
+                continue
+            a = menu.addAction(col.header)
+            a.setCheckable(True)
+            a.setChecked(not header.isSectionHidden(i))
+            a.toggled.connect(lambda on, i=i: self._set_column_visible(i, on))
+        menu.addSeparator()
+        menu.addAction("Add Parameter Column…").triggered.connect(self.ask_param_column)
+
+    def _header_menu(self, pos) -> None:
+        menu = QMenu(self)
+        section = self.table.horizontalHeader().logicalIndexAt(pos)
+        if 0 <= section < len(self.model.columns) and self.model.columns[section].param:
+            name = self.model.columns[section].param
+            menu.addAction(f"Remove {name} column").triggered.connect(lambda: self.remove_param_column(name))
+            menu.addSeparator()
+        self._fill_columns_menu(menu)
+        menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _set_column_visible(self, i: int, visible: bool) -> None:
+        self.table.horizontalHeader().setSectionHidden(i, not visible)
+        hidden = [c.header for j, c in enumerate(self.model.base_columns) if self.table.isColumnHidden(j)]
+        self.settings.setValue("table/hidden_columns", json.dumps(hidden))
+
+    def _apply_default_columns(self) -> None:
+        try:
+            hidden = set(json.loads(self.settings.value("table/hidden_columns", "null") or "null"))
+        except (TypeError, ValueError):
+            hidden = None
+        for i, col in enumerate(self.model.base_columns):
+            hide = col.hidden_by_default if hidden is None else col.header in hidden
+            self.table.setColumnHidden(i, hide)
+
+    def _row_menu(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        menu = QMenu(self)
+        if index.isValid():
+            log = self._log_at(index)
+            menu.addAction("Toggle Check on Selected").triggered.connect(self.toggle_selected)
+            if log.flight_group:
+                menu.addAction(f"Check Whole Flight {log.flight_group}").triggered.connect(self.check_flight)
+            menu.addSeparator()
+            menu.addAction(f"Show Only Aircraft “{self.model.aircraft_label(log)}”").triggered.connect(
+                lambda: self.filters.show_only_aircraft(log.aircraft_key)
+            )
+            menu.addAction("Name This Aircraft…").triggered.connect(lambda: self.name_aircraft(log))
+            menu.addSeparator()
+            menu.addAction("Rename…").triggered.connect(self.rename_selected)
+            menu.addAction("Remove from List").triggered.connect(self.remove_selected)
+        menu.addAction("Check All Shown").triggered.connect(self.check_shown)
+        menu.addAction("Uncheck All").triggered.connect(self.uncheck_all)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _table_key_press(self, event) -> None:
+        if event.key() == Qt.Key.Key_Space and not event.modifiers():
+            self.toggle_selected()
+            return
+        QTableView.keyPressEvent(self.table, event)
 
     # --- loading --------------------------------------------------------------
     def add_folder(self) -> None:
@@ -153,11 +298,53 @@ class MainWindow(QMainWindow):
         if self._pending == 0:
             self.progress.hide()
             self._total = 0
+            self._logs_changed()
             self.table.resizeColumnsToContents()
-            self.map.set_logs(self.model.logs)
             bad = sum(1 for l in self.model.logs if l.error)
             msg = f"{len(self.model.logs)} log(s) loaded"
             self.statusBar().showMessage(msg + (f", {bad} could not be read (hover for details)" if bad else ""))
+
+    def _logs_changed(self) -> None:
+        """Re-group flights and refresh everything that summarises the loaded logs."""
+        group_flights(self.model.logs)
+        self.model.refresh()
+        counts = Counter(l.aircraft_key for l in self.model.logs)
+        labels = {l.aircraft_key: self.model.aircraft_label(l) for l in self.model.logs}
+        self.filters.set_aircraft(sorted(((k, labels[k], n) for k, n in counts.items()), key=lambda a: a[1].lower()))
+        self.filters.param_names.setStringList(self.model.all_param_names())
+        self._apply_filter()
+
+    # --- filtering --------------------------------------------------------------
+    def _apply_filter(self) -> None:
+        self.proxy.set_filter(self.filters.log_filter(), self.filters.checked_only.isChecked())
+        self.filters.save(self.settings)
+        self._update_counts()
+        self._map_timer.start()
+
+    def _on_checked_changed(self) -> None:
+        if self.filters.checked_only.isChecked():
+            self.proxy.invalidateFilter()
+            self._map_timer.start()
+        self._update_counts()
+
+    def _update_counts(self) -> None:
+        shown, total = self.proxy.rowCount(), len(self.model.logs)
+        checked = len(self.model.checked)
+        flights = len({l.flight_group for l in self.proxy.visible_logs() if l.flight_group})
+        parts = [f"Showing {shown} of {total}" if shown != total else f"{total} log(s)"]
+        if flights:
+            parts.append(f"{flights} flight(s)")
+        parts.append(f"{checked} checked")
+        self.filters.count_label.setText(" · ".join(parts))
+
+    def _update_map(self) -> None:
+        self.map.set_logs(self.proxy.visible_logs())
+
+    def set_grouped(self, on: bool) -> None:
+        self.model.group_shading = on
+        if on:
+            self.table.sortByColumn(3, Qt.SortOrder.AscendingOrder)  # Flight column
+        self.model.refresh()
 
     # --- drag and drop ----------------------------------------------------------
     def dragEnterEvent(self, event) -> None:
@@ -167,35 +354,189 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event) -> None:
         self.load_paths([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
 
-    # --- actions ----------------------------------------------------------------
-    def _selected_rows(self) -> list[int]:
-        return sorted({self.proxy.mapToSource(i).row() for i in self.table.selectionModel().selectedRows()})
+    # --- checking -----------------------------------------------------------------
+    def _log_at(self, proxy_index) -> LogInfo:
+        return self.model.logs[self.proxy.mapToSource(proxy_index).row()]
 
+    def _selected_logs(self) -> list[LogInfo]:
+        rows = sorted({self.proxy.mapToSource(i).row() for i in self.table.selectionModel().selectedRows()})
+        return [self.model.logs[r] for r in rows]
+
+    def _target_logs(self) -> list[LogInfo]:
+        """Logs an action applies to: the checked ones, or the selected rows if none are checked."""
+        return self.model.checked_logs() or self._selected_logs()
+
+    def check_shown(self) -> None:
+        self.model.set_checked(self.proxy.visible_logs(), True)
+
+    def uncheck_all(self) -> None:
+        self.model.set_checked(list(self.model.logs), False)
+
+    def invert_shown(self) -> None:
+        shown = self.proxy.visible_logs()
+        on = [l for l in shown if not self.model.is_checked(l)]
+        self.model.set_checked([l for l in shown if self.model.is_checked(l)], False)
+        self.model.set_checked(on, True)
+
+    def toggle_selected(self) -> None:
+        logs = self._selected_logs()
+        if logs:
+            # Like a file manager: if any selected log is unchecked, check them all.
+            self.model.set_checked(logs, not all(self.model.is_checked(l) for l in logs))
+
+    def check_flight(self) -> None:
+        groups = {l.flight_group for l in self._selected_logs() if l.flight_group}
+        if groups:
+            self.model.set_checked([l for l in self.model.logs if l.flight_group in groups], True)
+
+    # --- actions ----------------------------------------------------------------
     def _on_current_changed(self, current, _previous) -> None:
         if current.isValid():
-            log = self.model.logs[self.proxy.mapToSource(current).row()]
+            log = self._log_at(current)
+            self.details.set_log(log)
             if log.has_position:
                 self.map.select_log(str(log.path))
+        else:
+            self.details.set_log(None)
 
     def rename_selected(self) -> None:
-        rows = self._selected_rows()
-        if not rows:
-            QMessageBox.information(self, "Rename", "Select one or more logs in the list first.")
+        logs = self._target_logs()
+        if not logs:
+            QMessageBox.information(self, "Rename", "Tick or select one or more logs in the list first.")
             return
-        logs = [self.model.logs[r] for r in rows]
         dialog = RenameDialog(logs, self)
         if dialog.exec():
             self.model.refresh()
-            self.map.set_logs(self.model.logs)
+            self._update_map()
             self.statusBar().showMessage(f"Renamed {dialog.renamed} file(s).", 8000)
 
     def remove_selected(self) -> None:
-        self.model.remove_rows(self._selected_rows())
-        self.map.set_logs(self.model.logs)
+        logs = self._selected_logs() or self.model.checked_logs()
+        self.model.remove_logs(logs)
+        self._logs_changed()
 
     def clear(self) -> None:
         self.model.clear()
-        self.map.set_logs([])
+        self.details.set_log(None)
+        self._logs_changed()
+
+    def copy_checked(self) -> None:
+        logs = self._target_logs()
+        if not logs:
+            QMessageBox.information(self, "Copy", "Tick the logs you want to copy first.")
+            return
+        start = self.settings.value("copy_dir", self.settings.value("last_dir", str(Path.home())))
+        folder = QFileDialog.getExistingDirectory(self, f"Copy {len(logs)} log(s) to", start)
+        if not folder:
+            return
+        self.settings.setValue("copy_dir", folder)
+        dest = Path(folder)
+        copied, skipped, errors = 0, [], []
+        for log in logs:
+            target = dest / log.path.name
+            if target.exists():
+                skipped.append(log.path.name)
+                continue
+            try:
+                shutil.copy2(log.path, target)
+                copied += 1
+            except OSError as exc:
+                errors.append(f"{log.path.name}: {exc}")
+        msg = f"Copied {copied} file(s) to {dest}."
+        if skipped:
+            msg += f"\n{len(skipped)} skipped because a file with the same name is already there."
+        if errors:
+            QMessageBox.warning(self, "Copy", msg + "\n\n" + "\n".join(errors[:20]))
+        elif skipped:
+            QMessageBox.information(self, "Copy", msg)
+        else:
+            self.statusBar().showMessage(msg, 8000)
+
+    def export_csv(self) -> None:
+        logs = self.proxy.visible_logs()
+        if not logs:
+            return
+        start = str(Path(self.settings.value("last_dir", str(Path.home()))) / "logs.csv")
+        path, _ = QFileDialog.getSaveFileName(self, "Export list", start, "CSV files (*.csv)")
+        if not path:
+            return
+        cols = self.model.columns
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(["Checked", *[c.header for c in cols], "Aircraft ID", "Path"])
+            for log in logs:
+                w.writerow(
+                    ["yes" if self.model.is_checked(log) else "", *[c.text(log) for c in cols], log.aircraft_id or "",
+                     str(log.path)]
+                )
+        self.statusBar().showMessage(f"Exported {len(logs)} log(s) to {path}", 8000)
+
+    # --- parameter columns -----------------------------------------------------------
+    def ask_param_column(self) -> None:
+        names = self.model.all_param_names()
+        if not names:
+            QMessageBox.information(self, "Parameter column", "None of the loaded logs contain parameters.")
+            return
+        name, ok = QInputDialog.getItem(self, "Add parameter column", "Parameter:", names, 0, True)
+        if ok and name.strip():
+            self.add_param_column(name)
+
+    def add_param_column(self, name: str) -> None:
+        if self.model.add_param_column(name):
+            self._apply_default_columns()
+            self._save_param_columns()
+            self.table.resizeColumnToContents(len(self.model.columns) - 1)
+            self.statusBar().showMessage(f"Added a {name.strip().upper()} column at the right end of the list.", 6000)
+
+    def remove_param_column(self, name: str) -> None:
+        self.model.remove_param_column(name)
+        self._apply_default_columns()
+        self._save_param_columns()
+
+    def _saved_param_columns(self) -> list[str]:
+        try:
+            return list(json.loads(self.settings.value("table/param_columns", "[]") or "[]"))
+        except (TypeError, ValueError):
+            return []
+
+    def _save_param_columns(self) -> None:
+        self.settings.setValue("table/param_columns", json.dumps(self.model.param_columns))
+
+    # --- aircraft names -----------------------------------------------------------------
+    def _load_aircraft_names(self) -> dict[str, str]:
+        try:
+            names = json.loads(self.settings.value("aircraft/names", "{}") or "{}")
+            return {str(k): str(v) for k, v in names.items()}
+        except (TypeError, ValueError, AttributeError):
+            return {}
+
+    def name_aircraft(self, log: LogInfo | None = None) -> None:
+        if not isinstance(log, LogInfo):
+            current = self.table.currentIndex()
+            if not current.isValid():
+                QMessageBox.information(self, "Name aircraft", "Click a log of that aircraft first.")
+                return
+            log = self._log_at(current)
+        key = log.aircraft_key
+        hint = (
+            f"Flight controller ID: {log.aircraft_id}"
+            if log.aircraft_id
+            else "This log has no flight controller ID, so the name applies to every\n"
+            f"{log.vehicle or 'unknown'} log without one."
+        )
+        name, ok = QInputDialog.getText(
+            self, "Name aircraft", f"{hint}\n\nName (leave empty to clear):", QLineEdit.EchoMode.Normal,
+            self.model.aircraft_names.get(key, ""),
+        )
+        if not ok:
+            return
+        if name.strip():
+            self.model.aircraft_names[key] = name.strip()
+        else:
+            self.model.aircraft_names.pop(key, None)
+        self.settings.setValue("aircraft/names", json.dumps(self.model.aircraft_names))
+        self._logs_changed()
+        self.details.set_log(self.details.log)
 
     def set_google_key(self) -> None:
         key, ok = QInputDialog.getText(

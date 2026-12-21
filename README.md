@@ -3,7 +3,9 @@
 A Windows desktop app for gathering, renaming and mapping drone / UAV flight logs.
 
 - **Reads** ArduPilot DataFlash logs (`.bin`, `.log`), MAVLink telemetry logs (`.tlog`) and PX4 logs (`.ulg`).
-- **Lists** every log in a folder (and its subfolders) with start time, duration, vehicle, firmware and GPS position.
+- **Lists** every log in a folder (and its subfolders) with start time, duration, aircraft, vehicle, firmware, flight modes and flight stats (max altitude, max speed, distance, distance from home, battery).
+- **Filters** by file type, aircraft, search text, any flight stat or any parameter value, with a checkbox on every log to pick exactly the ones you want.
+- **Groups** the `.bin` and `.tlog` recorded during the same flight by the same aircraft.
 - **Batch renames** selected logs with a prefix, a suffix and a name template built from data inside the log, such as its GPS start time. A preview shows every new name before anything changes.
 - **Maps** where each log was flown, with its GPS track, on OpenStreetMap / satellite imagery, or on Google Maps if you add an API key.
 
@@ -22,10 +24,32 @@ No Python or other installs are needed. Windows SmartScreen may warn that the ap
 | --- | --- |
 | Load logs | **Add Folder…** (searches subfolders too), **Add Files…**, or drag files/folders onto the window |
 | See a log on the map | Click its row; its track is highlighted and the map zooms to it |
-| Rename logs | Select rows (Ctrl/Shift-click, Ctrl+A), then **Rename Selected…** (F2) |
+| Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
+| Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |
+| Copy logs somewhere | Tick them, then **File → Copy Checked To Folder…** |
+| Export the list | **File → Export List to CSV…** saves the shown logs with their stats |
 | Use Google Maps | **Settings → Google Maps API Key…** ([get a key](https://developers.google.com/maps/documentation/javascript/get-api-key)). Leave it empty for the free map |
 
 Hover over a red row to see why a log couldn't be read.
+
+### Filtering
+
+The bar above the list filters it as you type; the map follows the list.
+
+- **Search box**: matches file name, folder, vehicle, flight controller, aircraft name and flight modes.
+- **.bin / .tlog / .ulg**: untick a type to hide it.
+- **Aircraft ▾**: tick the aircraft to show. Aircraft are told apart by the flight controller's unique ID, which ArduPilot writes into both the `.bin` and the `.tlog` (PX4 writes it into the `.ulg`). Right-click a log → **Name This Aircraft…** to give it a friendly name, or **Show Only Aircraft** to isolate it.
+- **Checked only**: shows just the logs you've ticked.
+- **+ Add condition**: filter on a flight stat (e.g. *Max altitude (m) > 100*, *Flight modes contains AUTO*, *Min battery (V) < 14*, *Date on or after 2024-06-01*) or on any parameter: type its name, e.g. *ARMING_CHECK = 0*. Add several and choose **Match all** or **Match any**. Conditions are kept for next time.
+- The **Parameters** tab under the map lists every parameter of the clicked log. Right-click one to **show it as a column** or **filter on its value**; double-click adds the column. Right-click the list header to show, hide or remove columns.
+
+Flight stats are worked out from GPS and battery data: altitude is relative to the first GPS fix, and distance only counts while moving faster than 1 m/s so GPS drift on the ground doesn't add up.
+
+### Flights: grouping .bin and .tlog files
+
+Logs recorded during the same flight get the same number in the **Flight** column, shown as e.g. `3 · bin+tlog`. Two logs are the same flight when they come from the same aircraft (same flight controller ID, or the same vehicle type if a log has no ID), their times overlap (within 2 minutes, since the `.tlog` uses the ground station's clock), and their tracks are within 2 km of each other.
+
+Click **Group by Flight** to sort the list by flight and shade each flight's rows. Right-click a log → **Check Whole Flight** ticks all of its files. To find flights that are missing a file, add the condition *Flight has files is bin* (only a `.bin`) or *is tlog*.
 
 ### Rename templates
 
