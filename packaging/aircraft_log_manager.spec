@@ -7,8 +7,6 @@
 
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files
-
 ROOT = Path(SPECPATH).parent
 SRC = ROOT / "src"
 
@@ -19,7 +17,14 @@ hiddenimports = [
     for dialect in ("ardupilotmega", "common", "minimal")
 ]
 
-datas = collect_data_files("aircraft_log_manager", includes=["ui/*.html", "ui/vendor/**/*"])
+# The map pages and bundled Leaflet. Listed from the source tree, so the build works without
+# the package being pip-installed.
+_UI = SRC / "aircraft_log_manager" / "ui"
+datas = [
+    (str(f), str(f.parent.relative_to(SRC)))
+    for f in [*_UI.glob("*.html"), *(_UI / "vendor").rglob("*")]
+    if f.is_file()
+]
 
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],

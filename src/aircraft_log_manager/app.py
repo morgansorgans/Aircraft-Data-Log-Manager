@@ -40,16 +40,23 @@ def _self_test(app: QApplication, window: MainWindow) -> int:
     import aircraft_log_manager.parsers.tlog  # noqa: F401
     import aircraft_log_manager.parsers.ulog  # noqa: F401
 
+    from PySide6.QtCore import qInstallMessageHandler
+
     mavutil.set_dialect("ardupilotmega")
+    qInstallMessageHandler(lambda _mode, _ctx, msg: print(f"qt: {msg}", flush=True))
+    print("self-test: window created, waiting for map", flush=True)
+
+    def finish(ok: bool, result) -> None:
+        print(f"self-test: map loaded={ok}, setLogs is {result!r}", flush=True)
+        app.exit(0 if ok and result == "function" else 1)
 
     def check(ok: bool) -> None:
-        window.map.page().runJavaScript(
-            "typeof window.setLogs", 0, lambda result: app.exit(0 if ok and result == "function" else 1)
-        )
+        window.map.page().runJavaScript("typeof window.setLogs", 0, lambda result: finish(ok, result))
 
     window.map.loadFinished.connect(check)
     QTimer.singleShot(30000, lambda: app.exit(2))
     return app.exec()
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
