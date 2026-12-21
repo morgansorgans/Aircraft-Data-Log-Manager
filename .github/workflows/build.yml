@@ -78,3 +78,98 @@ jobs:
         with:
           files: ${{ env.APP_FOLDER }}-windows.zip
           generate_release_notes: true
+
+  # The .bat that runs the app from source, tested on a PC "without" Python: PATH holds only
+  # Windows' own folders, so the runner's preinstalled Pythons aren't found.
+  source-launcher:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-from: [winget, python.org]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the source folder
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME
+          } else {
+            $base = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $version = "v$base-dev-$($env:GITHUB_SHA.Substring(0,7))"
+          }
+          $name = "AircraftLogManager-$version-python"
+          New-Item -ItemType Directory "out/$name/packaging" | Out-Null
+          Copy-Item "Start Aircraft Log Manager.bat", README.md, requirements.txt "out/$name"
+          Copy-Item packaging/run_app.pyw, packaging/check_libraries.py "out/$name/packaging"
+          Copy-Item src "out/$name/src" -Recurse
+          "SOURCE_FOLDER=$name" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-from == 'winget'
+        with:
+          name: ${{ env.SOURCE_FOLDER }}
+          path: out/
+          retention-days: 30
+
+      - name: First run installs Python and starts the app
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          # A folder name with a space, "&" and brackets, as users have.
+          Copy-Item "out/$env:SOURCE_FOLDER" "$env:RUNNER_TEMP/My logs & (test)" -Recurse
+          $env:PATH = "$env:SystemRoot\System32"
+          if ("${{ matrix.python-from }}" -eq "winget") {
+            $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WindowsApps"
+            if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { throw "This runner has no winget" }
+          }
+          $python = "$env:LOCALAPPDATA\Programs\Python\Python314\python.exe"
+          if (Test-Path $python) { throw "Python is already installed, so this would test nothing" }
+          $null | & "$env:RUNNER_TEMP/My logs & (test)/Start Aircraft Log Manager.bat" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Launcher failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path $python)) { throw "Python was not installed" }
+
+      - name: Second run skips the setup
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $env:PATH = "$env:SystemRoot\System32"
+          $out = $null | & "$env:RUNNER_TEMP/My logs & (test)/Start Aircraft Log Manager.bat" --self-test
+          $code = $LASTEXITCODE
+          $out
+          if ($code -ne 0) { throw "Launcher failed with exit code $code" }
+          if ($out -match "Setting up") { throw "It ran the setup again" }
+
+      - name: Normal start opens the window
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $null | & "$env:RUNNER_TEMP/My logs & (test)/Start Aircraft Log Manager.bat"
+          foreach ($i in 1..30) {
+            Start-Sleep 2
+            $p = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object MainWindowTitle
+            if ($p) { break }
+          }
+          $p | Format-Table Id, MainWindowTitle
+          if ($p.MainWindowTitle -notlike "Aircraft*") { throw "No app window" }
+          $p | Stop-Process
+
+      - name: Check which library files are signed
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:LOCALAPPDATA\AircraftLogManager\venv" -Recurse -Include *.pyd, *.dll, *.exe |
+            Get-AuthenticodeSignature |
+            Group-Object { ($_.Path -replace '.*\\venv\\(Lib\\site-packages\\)?', '').Split('\')[0] }, Status |
+            Format-Table Count, Name -AutoSize
+
+      - name: Zip the source folder for the release
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.python-from == 'winget'
+        shell: pwsh
+        run: Compress-Archive -Path "out/$env:SOURCE_FOLDER" -DestinationPath "$env:SOURCE_FOLDER.zip"
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.python-from == 'winget'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.SOURCE_FOLDER }}.zip
