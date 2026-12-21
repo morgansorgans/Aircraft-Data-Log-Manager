@@ -45,23 +45,28 @@ jobs:
           if (Test-Path self-test.log) { Get-Content self-test.log }
           if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
 
-      - name: Zip the app
+      - name: Name the build
         shell: pwsh
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
-          $zip = "AircraftLogManager-$version-windows.zip"
-          Compress-Archive -Path dist/AircraftLogManager -DestinationPath $zip
-          "ZIP=$zip" >> $env:GITHUB_ENV
+          "BUILD_NAME=AircraftLogManager-$version-windows" >> $env:GITHUB_ENV
 
+      # GitHub zips artifacts itself, so upload the folder (not a .zip) to avoid a zip inside a zip.
+      # Uploading dist/ keeps the AircraftLogManager folder at the top of the download.
       - uses: actions/upload-artifact@v4
         with:
-          name: AircraftLogManager-windows
-          path: ${{ env.ZIP }}
+          name: ${{ env.BUILD_NAME }}
+          path: dist/
           retention-days: 30
+
+      - name: Zip the app for the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path dist/AircraftLogManager -DestinationPath "$env:BUILD_NAME.zip"
 
       - name: Attach to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP }}
+          files: ${{ env.BUILD_NAME }}.zip
           generate_release_notes: true

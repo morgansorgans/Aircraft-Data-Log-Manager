@@ -10,7 +10,7 @@ A Windows desktop app for gathering, renaming and mapping drone / UAV flight log
 ## Install and run (Windows)
 
 1. Go to the [Releases page](../../releases) and download the latest `AircraftLogManager-…-windows.zip`.
-   (Builds of every change are also available under the [Actions tab](../../actions): open a run and download the `AircraftLogManager-windows` artifact.)
+   (Builds of every change are also available under the [Actions tab](../../actions): open a run and download the `AircraftLogManager-…-windows` artifact at the bottom of the page.)
 2. Right-click the zip → **Extract All…**
 3. Open the extracted folder and double-click **`AircraftLogManager.exe`**.
 
