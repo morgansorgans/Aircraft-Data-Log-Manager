@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>html, body, #map { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  // Google Maps version, used when a Google Maps API key is set in Settings.
+  let map, info, current = null, pending = null, pendingSelect = null;
+  const layers = {};
+  const normal = { strokeColor: '#2563eb', strokeWeight: 2, strokeOpacity: 0.7 };
+  const selected = { strokeColor: '#dc2626', strokeWeight: 4, strokeOpacity: 1 };
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  window.initMap = function () {
+    map = new google.maps.Map(document.getElementById('map'), {
+      center: { lat: 20, lng: 0 }, zoom: 2, mapTypeId: 'hybrid'
+    });
+    info = new google.maps.InfoWindow();
+    if (pending) window.setLogs(pending);
+    if (pendingSelect) window.selectLog(pendingSelect);
+  };
+
+  window.setLogs = function (logs) {
+    if (!map) { pending = logs; return; }
+    for (const id in layers) { layers[id].marker.setMap(null); layers[id].track.setMap(null); delete layers[id]; }
+    current = null;
+    const bounds = new google.maps.LatLngBounds();
+    for (const log of logs) {
+      const pos = { lat: log.lat, lng: log.lon };
+      const marker = new google.maps.Marker({ position: pos, map, title: log.name });
+      const html = '<b>' + escapeHtml(log.name) + '</b><br>' + escapeHtml(log.label);
+      marker.addListener('click', () => { info.setContent(html); info.open(map, marker); });
+      const track = new google.maps.Polyline({ path: log.track.map(p => ({ lat: p[0], lng: p[1] })), map, ...normal });
+      layers[log.id] = { marker, track, html };
+      bounds.extend(pos);
+    }
+    if (logs.length === 1) { map.setCenter(bounds.getCenter()); map.setZoom(15); }
+    else if (logs.length > 1) map.fitBounds(bounds, 30);
+  };
+
+  window.selectLog = function (id) {
+    if (!map) { pendingSelect = id; return; }
+    if (current && layers[current]) layers[current].track.setOptions(normal);
+    current = id;
+    const l = layers[id];
+    if (!l) return;
+    l.track.setOptions(selected);
+    info.setContent(l.html); info.open(map, l.marker);
+    const b = new google.maps.LatLngBounds();
+    l.track.getPath().forEach(p => b.extend(p));
+    if (!b.isEmpty()) map.fitBounds(b, 30);
+  };
+</script>
+<script async src="https://maps.googleapis.com/maps/api/js?key=__API_KEY__&callback=initMap"></script>
+</body>
+</html>

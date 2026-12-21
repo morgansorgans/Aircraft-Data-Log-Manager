@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Leaflet is bundled with the app (vendor/leaflet) and inlined here by map_view.py. -->
+<style>/*__LEAFLET_CSS__*/</style>
+<script>/*__LEAFLET_JS__*/</script>
+<style>html, body, #map { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+  // Free OpenStreetMap / Esri imagery map, used when no Google Maps API key is set.
+  const map = L.map('map', { worldCopyJump: true }).setView([20, 0], 2);
+  const streets = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+  const satellite = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19, attribution: 'Imagery &copy; Esri'
+  });
+  L.control.layers({ 'Map': streets, 'Satellite': satellite }).addTo(map);
+
+  const layers = {};  // id -> {marker, track}
+  const normal = { color: '#2563eb', weight: 2, opacity: 0.7 };
+  const selected = { color: '#dc2626', weight: 4, opacity: 1 };
+  let current = null;
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  window.setLogs = function (logs) {
+    for (const id in layers) { layers[id].marker.remove(); layers[id].track.remove(); }
+    for (const k in layers) delete layers[k];
+    current = null;
+    const bounds = [];
+    for (const log of logs) {
+      const marker = L.circleMarker([log.lat, log.lon], { radius: 7, color: '#1e3a8a', fillColor: '#3b82f6', fillOpacity: 0.9 }).addTo(map)
+        .bindPopup('<b>' + escapeHtml(log.name) + '</b><br>' + escapeHtml(log.label));
+      const track = L.polyline(log.track, normal).addTo(map);
+      layers[log.id] = { marker, track };
+      bounds.push([log.lat, log.lon]);
+    }
+    if (bounds.length === 1) map.setView(bounds[0], 15);
+    else if (bounds.length > 1) map.fitBounds(bounds, { padding: [30, 30] });
+  };
+
+  window.selectLog = function (id) {
+    if (current && layers[current]) layers[current].track.setStyle(normal);
+    current = id;
+    const l = layers[id];
+    if (!l) return;
+    l.track.setStyle(selected).bringToFront();
+    l.marker.openPopup();
+    const b = l.track.getBounds();
+    if (b.isValid()) map.fitBounds(b, { padding: [30, 30], maxZoom: 17 });
+    else map.setView(l.marker.getLatLng(), 15);
+  };
+</script>
+</body>
+</html>
