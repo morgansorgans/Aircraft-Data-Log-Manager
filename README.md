@@ -22,7 +22,7 @@ No Python or other installs are needed. Windows SmartScreen may warn that the ap
 
 | To… | Do this |
 | --- | --- |
-| Load logs | **Add Folder…** (searches subfolders too), **Add Files…**, or drag files/folders onto the window |
+| Load logs | **Add Folders…** (Ctrl/Shift-click to pick several; searches subfolders too), **Add Files…**, or drag files/folders onto the window |
 | See a log on the map | Click its row; its track is highlighted and the map zooms to it |
 | Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
 | Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |

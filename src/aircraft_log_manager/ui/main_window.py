@@ -32,6 +32,7 @@ from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
 from aircraft_log_manager.scanner import find_logs
 from aircraft_log_manager.ui.filter_panel import FilterPanel
+from aircraft_log_manager.ui.folder_picker import choose_folders
 from aircraft_log_manager.ui.log_details import LogDetails
 from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
@@ -154,7 +155,8 @@ class MainWindow(QMainWindow):
                 tb.addAction(a)
             return a
 
-        action("Add Folder…", self.add_folder, "Ctrl+Shift+O", file_menu)
+        action("Add Folders…", self.add_folder, "Ctrl+Shift+O", file_menu,
+               tip="Add one or more folders of logs (Ctrl/Shift-click to pick several)")
         action("Add Files…", self.add_files, "Ctrl+O", file_menu)
         file_menu.addSeparator()
         action("Copy Checked To Folder…", self.copy_checked, None, file_menu, toolbar=False)
@@ -263,10 +265,10 @@ class MainWindow(QMainWindow):
     # --- loading --------------------------------------------------------------
     def add_folder(self) -> None:
         start = self.settings.value("last_dir", str(Path.home()))
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder with logs", start)
-        if folder:
-            self.settings.setValue("last_dir", folder)
-            self.load_paths([Path(folder)])
+        folders = choose_folders(self, "Choose folders with logs (Ctrl/Shift-click to pick several)", start)
+        if folders:
+            self.settings.setValue("last_dir", str(folders[0].parent if len(folders) > 1 else folders[0]))
+            self.load_paths(folders)
 
     def add_files(self) -> None:
         start = self.settings.value("last_dir", str(Path.home()))
