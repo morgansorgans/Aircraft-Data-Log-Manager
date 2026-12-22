@@ -6,6 +6,8 @@ A Windows desktop app for gathering, renaming and mapping drone / UAV flight log
 - **Lists** every log in a folder (and its subfolders) with start time, duration, aircraft, vehicle, firmware, flight modes and flight stats (max altitude, max speed, distance, distance from home, battery).
 - **Filters** by file type, aircraft, search text, any flight stat or any parameter value, with a checkbox on every log to pick exactly the ones you want.
 - **Groups** the `.bin` and `.tlog` recorded during the same flight by the same aircraft.
+- **Corrects** log times that are off by a time zone, a UTC offset or a wrong ground station clock.
+- **Finds overlaps**: groups logs of any aircraft that were recorded at the same time.
 - **Batch renames** selected logs with a prefix, a suffix and a name template built from data inside the log, such as its GPS start time. A preview shows every new name before anything changes.
 - **Maps** where each log was flown, with its GPS track, on OpenStreetMap / satellite imagery, or on Google Maps if you add an API key.
 
@@ -49,6 +51,8 @@ The first run tests each one and tells you which were blocked.
 | See a log on the map | Click its row; its track is highlighted and the map zooms to it |
 | Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
 | Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |
+| Fix wrong times | Tick logs, then **Logs → Correct Times…** (Ctrl+T) |
+| See what flew at the same time | Click **Group by Overlap** |
 | Copy logs somewhere | Tick them, then **File → Copy Checked To Folder…** |
 | Export the list | **File → Export List to CSV…** saves the shown logs with their stats |
 | Use Google Maps | **Settings → Google Maps API Key…** ([get a key](https://developers.google.com/maps/documentation/javascript/get-api-key)). Leave it empty for the free map |
@@ -73,6 +77,26 @@ Flight stats are worked out from GPS and battery data: altitude is relative to t
 Logs recorded during the same flight get the same number in the **Flight** column, shown as e.g. `3 · bin+tlog`. Two logs are the same flight when they come from the same aircraft (same flight controller ID, or the same vehicle type if a log has no ID), their times overlap (within 2 minutes, since the `.tlog` uses the ground station's clock), and their tracks are within 2 km of each other.
 
 Click **Group by Flight** to sort the list by flight and shade each flight's rows. Right-click a log → **Check Whole Flight** ticks all of its files. To find flights that are missing a file, add the condition *Flight has files is bin* (only a `.bin`) or *is tlog*.
+
+### Logs that overlap in time
+
+Click **Group by Overlap** to put logs recorded at the same time next to each other, whatever aircraft they are from. The **Overlap** column shows e.g. `2 · 3 logs, 2 flights`; logs that overlap nothing are left blank. Overlaps chain: if A overlaps B and B overlaps C, all three are one group, even if A and C don't overlap. A log's time runs from its first to its last GPS fix, so it includes time on the ground.
+
+Right-click a log → **Check Overlapping Logs** ticks its whole group. To list only the times when several flights were in progress, add the condition *Overlapping flights > 1*.
+
+### Correcting times
+
+`.bin` and `.ulg` logs get their time from GPS, so they are normally right. A `.tlog` is stamped by the ground station's clock, so it is wrong when that computer's clock or time zone was. Tick the logs and open **Logs → Correct Times…** (with nothing ticked or selected it covers every log):
+
+| Option | Use it when |
+| --- | --- |
+| **Match GPS time** | The `.tlog` holds the aircraft's GPS time, so the app can measure the error itself. The app tells you after loading if any log needs this |
+| **Recorded in local time instead of UTC** | The clock was a time zone off. Pick this PC's zone (daylight saving is handled per log) or a fixed UTC offset |
+| **Shift the recorded time** | You know the error, down to the second |
+| **Set the first log's start** | You know when the first log really started. The other logs shift by the same amount |
+| **Remove corrections** | You want the recorded times back |
+
+The preview shows every new time first. Corrections are saved by the app, not written into the log files, and still apply after a log is renamed or moved. The list, grouping, filters, map and rename templates all use the corrected times, and the **Time Fix** column shows what was added.
 
 ### Rename templates
 
@@ -129,6 +153,8 @@ src/aircraft_log_manager/
   app.py               entry point
   models.py            LogInfo: the summary read from each log
   scanner.py           finds log files in folders
+  grouping.py          groups logs by flight and by overlapping times
+  timefix.py           works out and applies time corrections
   rename.py            rename templates, preview and apply (no UI code, unit tested)
   parsers/
     dataflash.py       .bin / .log  (pymavlink DFReader)
@@ -137,6 +163,7 @@ src/aircraft_log_manager/
   ui/
     main_window.py     window, toolbar, background loading
     log_table.py       the log list
+    time_dialog.py     time correction dialog with live preview
     rename_dialog.py   batch rename dialog with live preview
     map_view.py        embedded map (map_leaflet.html / map_google.html)
     vendor/leaflet/    bundled Leaflet map library (BSD-2-Clause)

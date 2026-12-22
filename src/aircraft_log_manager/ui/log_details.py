@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from aircraft_log_manager.models import LogInfo
+from aircraft_log_manager.timefix import format_offset
 from aircraft_log_manager.ui.log_table import _fmt_duration, fmt_param
 
 
@@ -82,7 +83,9 @@ class LogDetails(QTabWidget):
                 ("Flight controller", log.board or ""),
                 ("Vehicle / firmware", " ".join(x for x in (log.vehicle, log.firmware) if x)),
                 ("Flight", self.model._flight_text(log)),
+                ("Overlap", self.model._overlap_text(log)),
                 ("Start (local)", log.start_time.astimezone().strftime("%Y-%m-%d %H:%M:%S") if log.start_time else ""),
+                ("Time correction", format_offset(log.time_offset_s) or "none"),
                 ("Duration", _fmt_duration(log.duration_s)),
                 ("Max altitude", f(log.max_alt_m, "m above takeoff")),
                 ("Max speed", f(log.max_speed_ms, "m/s")),

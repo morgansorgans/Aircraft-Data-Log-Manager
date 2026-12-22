@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor
 
 from aircraft_log_manager.filters import LogFilter
 from aircraft_log_manager.models import LogInfo
+from aircraft_log_manager.timefix import clock_is_wrong, format_offset
 
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 
@@ -62,7 +63,7 @@ class LogTableModel(QAbstractTableModel):
         self.logs: list[LogInfo] = []
         self.checked: set[int] = set()  # id() of checked LogInfo objects
         self.aircraft_names: dict[str, str] = {}
-        self.group_shading = False
+        self.group_shading: str | None = None  # shade rows by "flight" or "overlap" group
         self.param_columns: list[str] = []
         self.base_columns = [
             Column("File", lambda l: l.path.name, lambda l: l.path.name.lower(), "Tick logs to act on them"),
@@ -71,9 +72,13 @@ class LogTableModel(QAbstractTableModel):
                    "Flight controller ID read from the log. Right-click a log to give the aircraft a name."),
             Column("Flight", self._flight_text, lambda l: (l.flight_group or 1e9, l.log_type.value),
                    "Logs recorded during the same flight share a number"),
+            Column("Overlap", self._overlap_text, self._overlap_sort,
+                   "Logs of any aircraft whose times overlap share a number"),
             Column("Start (local)",
                    lambda l: l.start_time.astimezone().strftime("%Y-%m-%d %H:%M:%S") if l.start_time else "",
                    lambda l: l.start_time.timestamp() if l.start_time else 0),
+            Column("Time Fix", lambda l: format_offset(l.time_offset_s), lambda l: l.time_offset_s,
+                   "Correction added to the time recorded in the log (Logs > Correct Times)"),
             Column("Duration", lambda l: _fmt_duration(l.duration_s), lambda l: _num(l.duration_s)),
             Column("Vehicle", lambda l: l.vehicle or ("error" if l.error else ""), lambda l: l.vehicle or ""),
             Column("Firmware", lambda l: l.firmware or "", lambda l: l.firmware or ""),
@@ -113,6 +118,21 @@ class LogTableModel(QAbstractTableModel):
             return ""
         return f"{log.flight_group} · {log.flight_types}" if "+" in log.flight_types else str(log.flight_group)
 
+    def _overlap_text(self, log: LogInfo) -> str:
+        if log.overlap_group is None:
+            return ""
+        flights = f"{log.overlap_flights} flight{'s' if log.overlap_flights != 1 else ''}"
+        return f"{log.overlap_group} · {log.overlap_logs} logs, {flights}"
+
+    @staticmethod
+    def _overlap_sort(log: LogInfo) -> tuple[float, float]:
+        if log.overlap_start is None:
+            return (1e300, 0)
+        return (log.overlap_start.timestamp(), log.start_time.timestamp())
+
+    def column_index(self, header: str) -> int:
+        return next(i for i, c in enumerate(self.columns) if c.header == header)
+
     # --- Qt model API -------------------------------------------------------
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.logs)
@@ -144,11 +164,18 @@ class LogTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
             return Qt.CheckState.Checked if id(log) in self.checked else Qt.CheckState.Unchecked
         if role == Qt.ItemDataRole.ToolTipRole:
-            return log.error or str(log.path)
+            if log.error:
+                return log.error
+            tip = str(log.path)
+            if clock_is_wrong(log):
+                off = format_offset(log.time_offset_s - log.gps_offset_s)
+                tip += f"\nThis log's time is {off} from GPS time. Use Logs > Correct Times to fix it."
+            return tip
         if role == Qt.ItemDataRole.ForegroundRole and log.error:
             return QColor(Qt.GlobalColor.red)
-        if role == Qt.ItemDataRole.BackgroundRole and self.group_shading and log.flight_group:
-            return QColor(232, 240, 254) if log.flight_group % 2 else None
+        if role == Qt.ItemDataRole.BackgroundRole and self.group_shading:
+            group = log.flight_group if self.group_shading == "flight" else log.overlap_group
+            return QColor(232, 240, 254) if group and group % 2 else None
         if role == SORT_ROLE:
             return col.sort(log)
         if role == Qt.ItemDataRole.DisplayRole:

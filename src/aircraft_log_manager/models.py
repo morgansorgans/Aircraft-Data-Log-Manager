@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 
@@ -22,8 +22,10 @@ class LogInfo:
     path: Path
     log_type: LogType
     size_bytes: int = 0
-    start_time: datetime | None = None  # UTC, from GPS time when available
+    start_time: datetime | None = None  # UTC, from GPS time when available, with any correction applied
     end_time: datetime | None = None
+    time_offset_s: float = 0.0  # correction included in start_time and end_time (see timefix.py)
+    gps_offset_s: float | None = None  # GPS time minus the recorded time, for logs stamped by another clock
     vehicle: str | None = None  # e.g. "ArduCopter", "ArduPlane", "PX4"
     firmware: str | None = None  # e.g. "V4.5.1"
     latitude: float | None = None  # first good GPS fix
@@ -34,6 +36,10 @@ class LogInfo:
     aircraft_id: str | None = None  # flight controller's unique hardware ID, when the log has it
     flight_group: int | None = None  # logs of the same flight share a number (see grouping.py)
     flight_types: str = ""  # file types recorded for this log's flight, e.g. "bin+tlog"
+    overlap_group: int | None = None  # logs whose times overlap share a number; None if nothing overlaps
+    overlap_start: datetime | None = None  # when the first log of the overlap group starts
+    overlap_logs: int = 0  # number of logs in the overlap group, including this one
+    overlap_flights: int = 0  # number of different flights among them
 
     # Flight statistics, worked out from GPS and battery data.
     max_alt_m: float | None = None  # highest point above the first GPS fix
@@ -45,6 +51,27 @@ class LogInfo:
     used_mah: float | None = None
     modes: list[str] = field(default_factory=list)  # flight modes in the order first used
     params: dict[str, float] = field(default_factory=dict)  # parameter values at the start of the log
+
+    @property
+    def recorded_start(self) -> datetime | None:
+        """The start time as written in the file, without any correction."""
+        return self.start_time and self.start_time - timedelta(seconds=self.time_offset_s)
+
+    @property
+    def recorded_end(self) -> datetime | None:
+        return self.end_time and self.end_time - timedelta(seconds=self.time_offset_s)
+
+    @property
+    def has_gps_clock(self) -> bool:
+        """Whether the log's own times come from GPS. A .tlog uses the ground station's clock instead."""
+        return self.log_type in (LogType.DATAFLASH, LogType.ULOG)
+
+    def set_time_offset(self, seconds: float) -> None:
+        """Correct the times to *seconds* after the recorded ones, replacing any earlier correction."""
+        shift = timedelta(seconds=seconds - self.time_offset_s)
+        start = self.start_time and self.start_time + shift
+        end = self.end_time and self.end_time + shift
+        self.start_time, self.end_time, self.time_offset_s = start, end, seconds
 
     @property
     def duration_s(self) -> float | None:

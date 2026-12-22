@@ -46,6 +46,8 @@ FIELDS: list[Field] = [
     Field("aircraft_id", "Aircraft ID", TEXT, lambda l: l.aircraft_id),
     Field("modes", "Flight modes", TEXT, lambda l: ", ".join(l.modes) or None),
     Field("flight_types", "Flight has files", TEXT, lambda l: l.flight_types or None),
+    Field("overlap_logs", "Overlapping logs", NUMBER, lambda l: l.overlap_logs or None),
+    Field("overlap_flights", "Overlapping flights", NUMBER, lambda l: l.overlap_flights or None),
     Field("date", "Date (local)", DATE, lambda l: l.start_time.astimezone().date().isoformat() if l.start_time else None),
     Field("duration", "Duration (min)", NUMBER, lambda l: _scale(l.duration_s, 1 / 60)),
     Field("max_alt", "Max altitude (m)", NUMBER, lambda l: l.max_alt_m),
