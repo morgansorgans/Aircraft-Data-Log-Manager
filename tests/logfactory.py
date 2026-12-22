@@ -82,8 +82,11 @@ def write_tlog(
     board_uid: str | None = None,
     modes: list[tuple[int, int]] | None = None,  # (point index, ArduPilot custom_mode)
     volts: list[float] | None = None,
+    clock_error_s: float | None = None,  # ground station clock minus GPS time; None = no GPS time in the log
 ) -> None:
-    """Write a minimal .tlog: HEARTBEATs, GPS_RAW_INT and SYS_STATUS once per second."""
+    """Write a minimal .tlog: HEARTBEATs, GPS_RAW_INT and SYS_STATUS once per second.
+
+    *start* is the time on the ground station's clock."""
     mav = mavlink.MAVLink(None, srcSystem=1, srcComponent=1)
     t0 = int(start.timestamp() * 1e6)
     out = bytearray()
@@ -108,6 +111,11 @@ def write_tlog(
         vel = int((speeds[i] if speeds else 0) * 100)
         msg = mavlink.MAVLink_gps_raw_int_message(i * 1_000_000, 3, int(lat * 1e7), int(lon * 1e7), alt, 100, 100, vel, 0, 12)
         add(msg, t)
+        if clock_error_s is not None:
+            gcs = mavlink.MAVLink(None, srcSystem=255, srcComponent=190)
+            out.extend(struct.pack(">Q", t) + mavlink.MAVLink_system_time_message(t, 0).pack(gcs))
+            gps_us = 0 if i == 0 else t - int(clock_error_s * 1e6)  # 0 until the autopilot knows the time
+            add(mavlink.MAVLink_system_time_message(gps_us, i * 1000), t)
         if volts:
             add(mavlink.MAVLink_sys_status_message(0, 0, 0, 0, int(volts[i] * 1000), 1000 + i * 100, 50, 0, 0, 0, 0, 0, 0), t)
     path.write_bytes(bytes(out))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 
 from pymavlink import mavutil
 
@@ -37,9 +38,13 @@ _TYPES = [
     "BATTERY_STATUS",
     "PARAM_VALUE",
     "AUTOPILOT_VERSION",
+    "SYSTEM_TIME",
 ]
 _GCS_TYPE = 6
 _INVALID_AUTOPILOT = 8
+_GCS_SYSTEM_ID = 255
+_AUTOPILOT_COMPONENT = 1
+_YEAR_2001_US = 1e15  # smaller SYSTEM_TIME values mean the autopilot has no GPS time yet
 
 
 def parse_tlog(path: Path, info: LogInfo) -> None:
@@ -47,6 +52,7 @@ def parse_tlog(path: Path, info: LogInfo) -> None:
     stats = FlightStats()
     params: dict[str, float] = {}
     version_uid: str | None = None
+    clock_offsets: list[float] = []
     try:
         while True:
             m = conn.recv_match(type=_TYPES)
@@ -78,6 +84,15 @@ def parse_tlog(path: Path, info: LogInfo) -> None:
                     mode = None
                 if mode and not mode.startswith("MODE("):  # "Mode(0x...)" = not a known mode
                     stats.add_mode(mode)
+            elif mtype == "SYSTEM_TIME":
+                # The autopilot's GPS time shows how far off the ground station's clock is.
+                # Ground stations send this message too, with their own clock.
+                if (
+                    m.get_srcSystem() != _GCS_SYSTEM_ID
+                    and m.get_srcComponent() == _AUTOPILOT_COMPONENT
+                    and m.time_unix_usec > _YEAR_2001_US
+                ):
+                    clock_offsets.append(m.time_unix_usec / 1e6 - m._timestamp)
             elif mtype == "SYS_STATUS":
                 stats.add_battery(
                     None if m.voltage_battery in (0, 65535) else m.voltage_battery / 1000,
@@ -109,6 +124,8 @@ def parse_tlog(path: Path, info: LogInfo) -> None:
         info.aircraft_id = version_uid
     stats.apply(info)
     info.params = params
+    if clock_offsets:
+        info.gps_offset_s = median(clock_offsets)
     if stats.first_ts is not None:
         info.start_time = datetime.fromtimestamp(stats.first_ts, tz=timezone.utc)
         info.end_time = datetime.fromtimestamp(stats.last_ts, tz=timezone.utc)

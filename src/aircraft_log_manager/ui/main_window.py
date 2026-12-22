@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -27,16 +27,18 @@ from PySide6.QtWidgets import (
 
 from aircraft_log_manager import APP_NAME, __version__
 from aircraft_log_manager.filters import PARAM_PREFIX, Rule
-from aircraft_log_manager.grouping import group_flights
+from aircraft_log_manager.grouping import group_flights, group_overlaps
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
 from aircraft_log_manager.scanner import find_logs
+from aircraft_log_manager.timefix import clock_is_wrong, restore_fix
 from aircraft_log_manager.ui.filter_panel import FilterPanel
 from aircraft_log_manager.ui.folder_picker import choose_folders
 from aircraft_log_manager.ui.log_details import LogDetails
 from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
 from aircraft_log_manager.ui.rename_dialog import RenameDialog
+from aircraft_log_manager.ui.time_dialog import TimeDialog, load_corrections
 
 LOG_FILTER = "Flight logs (*.bin *.BIN *.log *.tlog *.ulg);;All files (*)"
 
@@ -70,13 +72,14 @@ class MainWindow(QMainWindow):
 
         self.model = LogTableModel(self)
         self.model.aircraft_names = self._load_aircraft_names()
+        self.corrections = load_corrections()
         self.proxy = LogFilterProxy(self.model, self)
         self.model.checkedChanged.connect(self._on_checked_changed)
 
         self.table = QTableView()
         self.table.setModel(self.proxy)
         self.table.setSortingEnabled(True)
-        self.table.sortByColumn(4, Qt.SortOrder.AscendingOrder)  # start time
+        self.table.sortByColumn(self.model.column_index("Start (local)"), Qt.SortOrder.AscendingOrder)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -167,6 +170,9 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         action("Rename…", self.rename_selected, "F2", edit_menu,
                tip="Rename the checked logs (or the selected rows if none are checked)")
+        action("Correct Times…", self.correct_times, "Ctrl+T", edit_menu,
+               tip="Fix time zone, UTC offset or clock errors in the checked logs "
+                   "(or the selected rows, or every log if neither)")
         action("Remove from List", self.remove_selected, "Delete", edit_menu, toolbar=False,
                tip="Remove the selected rows (or the checked logs if none are selected) from the list")
         action("Clear List", self.clear, None, edit_menu, toolbar=False)
@@ -184,11 +190,20 @@ class MainWindow(QMainWindow):
         action("Check Whole Flight", self.check_flight, None, check_menu, toolbar=False,
                tip="Tick every log recorded during the same flight as the selected logs")
 
+        action("Check Overlapping Logs", self.check_overlapping, None, check_menu, toolbar=False,
+               tip="Tick every log in the same overlap group as the selected logs, from any aircraft")
+
         self.group_action = QAction("Group by Flight", self, checkable=True)
         self.group_action.setToolTip("Sort logs by flight, with the .bin and .tlog of one flight next to each other")
-        self.group_action.toggled.connect(self.set_grouped)
-        tb.addAction(self.group_action)
-        view_menu.addAction(self.group_action)
+        self.overlap_action = QAction("Group by Overlap", self, checkable=True)
+        self.overlap_action.setToolTip("Put logs whose times overlap next to each other, whatever aircraft they are from")
+        groupings = QActionGroup(self)
+        groupings.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        for a in (self.group_action, self.overlap_action):
+            groupings.addAction(a)
+            tb.addAction(a)
+            view_menu.addAction(a)
+        groupings.triggered.connect(self._update_grouping)
         action("Add Parameter Column…", self.ask_param_column, None, view_menu, toolbar=False)
         view_menu.addAction("Columns…").setMenu(self._columns_menu())
 
@@ -244,6 +259,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Toggle Check on Selected").triggered.connect(self.toggle_selected)
             if log.flight_group:
                 menu.addAction(f"Check Whole Flight {log.flight_group}").triggered.connect(self.check_flight)
+            if log.overlap_group:
+                menu.addAction(f"Check Overlapping Logs ({log.overlap_logs})").triggered.connect(self.check_overlapping)
             menu.addSeparator()
             menu.addAction(f"Show Only Aircraft “{self.model.aircraft_label(log)}”").triggered.connect(
                 lambda: self.filters.show_only_aircraft(log.aircraft_key)
@@ -251,6 +268,7 @@ class MainWindow(QMainWindow):
             menu.addAction("Name This Aircraft…").triggered.connect(lambda: self.name_aircraft(log))
             menu.addSeparator()
             menu.addAction("Rename…").triggered.connect(self.rename_selected)
+            menu.addAction("Correct Times…").triggered.connect(self.correct_times)
             menu.addAction("Remove from List").triggered.connect(self.remove_selected)
         menu.addAction("Check All Shown").triggered.connect(self.check_shown)
         menu.addAction("Uncheck All").triggered.connect(self.uncheck_all)
@@ -294,6 +312,7 @@ class MainWindow(QMainWindow):
             self.pool.start(job)
 
     def _on_parsed(self, log: LogInfo) -> None:
+        restore_fix(log, self.corrections)
         self.model.add_log(log)
         self._pending -= 1
         self.progress.setValue(self._total - self._pending)
@@ -304,11 +323,17 @@ class MainWindow(QMainWindow):
             self.table.resizeColumnsToContents()
             bad = sum(1 for l in self.model.logs if l.error)
             msg = f"{len(self.model.logs)} log(s) loaded"
-            self.statusBar().showMessage(msg + (f", {bad} could not be read (hover for details)" if bad else ""))
+            if bad:
+                msg += f", {bad} could not be read (hover for details)"
+            wrong = sum(1 for l in self.model.logs if clock_is_wrong(l))
+            if wrong:
+                msg += f". {wrong} disagree(s) with GPS time: use Correct Times to fix"
+            self.statusBar().showMessage(msg)
 
     def _logs_changed(self) -> None:
         """Re-group flights and refresh everything that summarises the loaded logs."""
         group_flights(self.model.logs)
+        group_overlaps(self.model.logs)
         self.model.refresh()
         counts = Counter(l.aircraft_key for l in self.model.logs)
         labels = {l.aircraft_key: self.model.aircraft_label(l) for l in self.model.logs}
@@ -342,10 +367,17 @@ class MainWindow(QMainWindow):
     def _update_map(self) -> None:
         self.map.set_logs(self.proxy.visible_logs())
 
-    def set_grouped(self, on: bool) -> None:
-        self.model.group_shading = on
-        if on:
-            self.table.sortByColumn(3, Qt.SortOrder.AscendingOrder)  # Flight column
+    def _update_grouping(self) -> None:
+        for action, shading, header in (
+            (self.group_action, "flight", "Flight"),
+            (self.overlap_action, "overlap", "Overlap"),
+        ):
+            if action.isChecked():
+                self.model.group_shading = shading
+                self.table.sortByColumn(self.model.column_index(header), Qt.SortOrder.AscendingOrder)
+                break
+        else:
+            self.model.group_shading = None
         self.model.refresh()
 
     # --- drag and drop ----------------------------------------------------------
@@ -391,6 +423,11 @@ class MainWindow(QMainWindow):
         if groups:
             self.model.set_checked([l for l in self.model.logs if l.flight_group in groups], True)
 
+    def check_overlapping(self) -> None:
+        groups = {l.overlap_group for l in self._selected_logs() if l.overlap_group}
+        if groups:
+            self.model.set_checked([l for l in self.model.logs if l.overlap_group in groups], True)
+
     # --- actions ----------------------------------------------------------------
     def _on_current_changed(self, current, _previous) -> None:
         if current.isValid():
@@ -411,6 +448,17 @@ class MainWindow(QMainWindow):
             self.model.refresh()
             self._update_map()
             self.statusBar().showMessage(f"Renamed {dialog.renamed} file(s).", 8000)
+
+    def correct_times(self) -> None:
+        logs = self._target_logs() or list(self.model.logs)
+        if not any(l.start_time for l in logs):
+            QMessageBox.information(self, "Correct times", "There are no logs with a time to correct.")
+            return
+        dialog = TimeDialog(logs, self.corrections, self)
+        if dialog.exec():
+            self._logs_changed()
+            self.details.set_log(self.details.log)
+            self.statusBar().showMessage(f"Corrected the time of {dialog.changed} log(s).", 8000)
 
     def remove_selected(self) -> None:
         logs = self._selected_logs() or self.model.checked_logs()

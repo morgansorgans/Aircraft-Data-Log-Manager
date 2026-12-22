@@ -1,5 +1,6 @@
 """Group logs that recorded the same flight, such as the onboard .bin and the ground
-station's .tlog, so they can be viewed, checked and filtered together."""
+station's .tlog, so they can be viewed, checked and filtered together. Separately, group
+logs of any aircraft whose times overlap."""
 
 from __future__ import annotations
 
@@ -78,3 +79,36 @@ def group_flights(logs: Sequence[LogInfo]) -> None:
         types = "+".join(sorted({l.log_type.value for l in group}))
         for log in group:
             log.flight_types = types
+
+
+def group_overlaps(logs: Sequence[LogInfo]) -> None:
+    """Group logs whose times overlap, whatever aircraft they are from, numbered 1, 2, ... by time.
+
+    Overlaps chain: if A overlaps B and B overlaps C, all three are one group. A log that
+    overlaps nothing gets no number. Run ``group_flights`` first, as the number of flights in
+    each group comes from it.
+    """
+    for log in logs:
+        log.overlap_group = log.overlap_start = None
+        log.overlap_logs = log.overlap_flights = 0
+
+    clusters: list[list[LogInfo]] = []
+    latest_end = None
+    for log in sorted((l for l in logs if l.start_time and l.end_time and not l.error), key=lambda l: l.start_time):
+        if latest_end is not None and log.start_time < latest_end:
+            clusters[-1].append(log)
+            latest_end = max(latest_end, log.end_time)
+        else:
+            clusters.append([log])
+            latest_end = log.end_time
+
+    number = 0
+    for cluster in clusters:
+        if len(cluster) > 1:
+            number += 1
+        flights = len({l.flight_group for l in cluster})
+        for log in cluster:
+            log.overlap_group = number if len(cluster) > 1 else None
+            log.overlap_start = cluster[0].start_time
+            log.overlap_logs = len(cluster)
+            log.overlap_flights = flights
