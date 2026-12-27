@@ -15,23 +15,34 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def test_can_select_several_folders(app, tmp_path):
+@pytest.fixture
+def log_dir(tmp_path):
     for name in ("flight_a", "flight_b", "flight_c"):
         (tmp_path / name).mkdir()
-    (tmp_path / "not_a_folder.bin").write_bytes(b"")
+    for name in ("00000001.BIN", "00000002.bin", "gcs.tlog", "px4.ulg", "notes.txt"):
+        (tmp_path / name).write_bytes(b"")
+    return tmp_path
 
-    dialog = make_folder_dialog(None, "Pick", str(tmp_path))
+
+def _open(app, folder):
+    dialog = make_folder_dialog(None, "Pick", str(folder))
     view = dialog.findChild(QtWidgets.QListView, "listView")
-    assert view.selectionMode() == QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
-
     dialog.show()
-    model = view.model()
     deadline = time.monotonic() + 10
-    while model.rowCount(view.rootIndex()) < 3 and time.monotonic() < deadline:  # listing loads async
+    while view.model().rowCount(view.rootIndex()) < 7 and time.monotonic() < deadline:  # listing loads async
         app.processEvents()
         time.sleep(0.01)
-    root = view.rootIndex()
-    wanted = {"flight_a", "flight_c"}
+    app.processEvents()
+    return dialog, view
+
+
+def _names(view):
+    model, root = view.model(), view.rootIndex()
+    return [model.index(row, 0, root).data() for row in range(model.rowCount(root))]
+
+
+def _pick(app, dialog, view, wanted):
+    model, root = view.model(), view.rootIndex()
     for row in range(model.rowCount(root)):
         index = model.index(row, 0, root)
         if index.data() in wanted:
@@ -39,8 +50,36 @@ def test_can_select_several_folders(app, tmp_path):
                 index, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
             )
     app.processEvents()
-
     accepted = []
     dialog.filesSelected.connect(accepted.extend)
     dialog.accept()  # what the "Add" button does
-    assert {os.path.basename(p) for p in accepted} == wanted
+    app.processEvents()
+    return accepted
+
+
+def test_shows_log_files_as_well_as_folders(app, log_dir):
+    dialog, view = _open(app, log_dir)
+    assert view.selectionMode() == QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+    assert set(_names(view)) == {"flight_a", "flight_b", "flight_c", "00000001.BIN", "00000002.bin",
+                                 "gcs.tlog", "px4.ulg"}
+    dialog.close()
+
+
+def test_can_select_several_folders(app, log_dir):
+    dialog, view = _open(app, log_dir)
+    accepted = _pick(app, dialog, view, {"flight_a", "flight_c"})
+    assert {os.path.basename(p) for p in accepted} == {"flight_a", "flight_c"}
+
+
+def test_can_select_only_log_files(app, log_dir):
+    dialog, view = _open(app, log_dir)
+    _pick(app, dialog, view, {"00000001.BIN", "gcs.tlog"})
+    assert dialog.result() == QtWidgets.QDialog.DialogCode.Accepted
+    assert {os.path.basename(p) for p in dialog.selectedFiles()} == {"00000001.BIN", "gcs.tlog"}
+
+
+def test_can_mix_folders_and_files(app, log_dir):
+    dialog, view = _open(app, log_dir)
+    _pick(app, dialog, view, {"px4.ulg", "flight_b"})
+    assert dialog.result() == QtWidgets.QDialog.DialogCode.Accepted
+    assert {os.path.basename(p) for p in dialog.selectedFiles()} == {"px4.ulg", "flight_b"}

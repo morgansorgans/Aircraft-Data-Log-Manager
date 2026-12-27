@@ -287,7 +287,8 @@ class MainWindow(QMainWindow):
         start = self.settings.value("last_dir", str(Path.home()))
         folders = choose_folders(self, "Choose folders with logs (Ctrl/Shift-click to pick several)", start)
         if folders:
-            self.settings.setValue("last_dir", str(folders[0].parent if len(folders) > 1 else folders[0]))
+            first = folders[0]
+            self.settings.setValue("last_dir", str(first.parent if len(folders) > 1 or first.is_file() else first))
             self.load_paths(folders)
 
     def add_files(self) -> None:
