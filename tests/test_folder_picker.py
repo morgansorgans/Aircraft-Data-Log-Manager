@@ -178,3 +178,54 @@ def test_add_with_nothing_selected_does_not_add_the_open_folder(app, log_dir):
     assert accepted == []
     assert dialog.isVisible()
     dialog.close()
+
+
+def _bytes_read():
+    """Bytes this process has read from files so far."""
+    if os.name != "nt":
+        with open("/proc/self/io") as fh:
+            return int(fh.readline().split()[1])
+    import ctypes
+
+    counters = (ctypes.c_uint64 * 6)()  # IO_COUNTERS; the fourth is ReadTransferCount
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    assert kernel32.GetProcessIoCounters(ctypes.c_void_p(kernel32.GetCurrentProcess()), counters)
+    return counters[3]
+
+
+def _bytes_read_by_browsing(app, folder, dialog, count):
+    view = dialog.findChild(QtWidgets.QListView, "listView")
+    before = _bytes_read()
+    dialog.show()
+    deadline = time.monotonic() + 20
+    while len(_names(view)) < count and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert len(_names(view)) == count
+    dialog.close()
+    return _bytes_read() - before
+
+
+def test_browsing_does_not_read_files(app, tmp_path):
+    """Reading a file makes OneDrive download it, so only folders the user adds may be read."""
+    for i in range(100):
+        for ext in ("bin", "tlog", "ulg"):
+            (tmp_path / f"{i}.{ext}").write_bytes(os.urandom(20_000))
+    ours = _bytes_read_by_browsing(app, tmp_path, make_folder_dialog(None, "Pick", str(tmp_path)), 300)
+
+    # Qt's own dialog reads 16 KB of each file. If it stops doing that, this test no longer proves anything.
+    plain = QtWidgets.QFileDialog(None, "Pick", str(tmp_path))
+    plain.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
+    qts = _bytes_read_by_browsing(app, tmp_path, plain, 300)
+    print("bytes read: ours", ours, "Qt's", qts)
+    assert qts > 3_000_000
+    assert ours < 500_000
+
+
+def test_shows_type_from_the_name(app, log_dir):
+    dialog, _ = _open(app, log_dir)
+    model = dialog.findChild(QtWidgets.QFileSystemModel)
+    types = {name: model.type(model.index(str(log_dir / name))) for name in ("flight_a", "gcs.tlog", "00000001.BIN")}
+    assert types == {"flight_a": "File folder", "gcs.tlog": "TLOG file", "00000001.BIN": "BIN file"}
+    dialog.close()

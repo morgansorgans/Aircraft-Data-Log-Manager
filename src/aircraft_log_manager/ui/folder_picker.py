@@ -11,7 +11,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QDir, QStandardPaths, QUrl
+from PySide6.QtCore import QDir, QFileInfo, QStandardPaths, QUrl
+from PySide6.QtGui import QAbstractFileIconProvider, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QLineEdit,
     QListView,
+    QStyle,
     QTreeView,
     QWidget,
 )
@@ -71,7 +73,45 @@ def _is_stale_local_documents(path: str) -> bool:
         return False
 
 
+class _NameOnlyIconProvider(QAbstractFileIconProvider):
+    """Icons and type names worked out from the file name alone.
+
+    Qt's own provider opens files to find their type or icon (every .bin, .tlog and .ulg, among
+    others), which makes OneDrive download everything in the folder on show.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Made up front, because Qt calls icon() and type() from a worker thread.
+        style = QApplication.style()
+        kind, pixmap = QAbstractFileIconProvider.IconType, QStyle.StandardPixmap
+        self._icons = {
+            kind.Computer: style.standardIcon(pixmap.SP_ComputerIcon),
+            kind.Desktop: style.standardIcon(pixmap.SP_DesktopIcon),
+            kind.Trashcan: style.standardIcon(pixmap.SP_TrashIcon),
+            kind.Network: style.standardIcon(pixmap.SP_DriveNetIcon),
+            kind.Drive: style.standardIcon(pixmap.SP_DriveHDIcon),
+            kind.Folder: style.standardIcon(pixmap.SP_DirIcon),
+            kind.File: style.standardIcon(pixmap.SP_FileIcon),
+        }
+
+    def icon(self, what: QAbstractFileIconProvider.IconType | QFileInfo) -> QIcon:
+        kind = QAbstractFileIconProvider.IconType
+        if isinstance(what, QFileInfo):
+            what = kind.Drive if what.isRoot() else kind.Folder if what.isDir() else kind.File
+        return self._icons.get(what, self._icons[kind.File])
+
+    def type(self, info: QFileInfo) -> str:
+        if info.isRoot():
+            return "Drive"
+        if info.isDir():
+            return "File folder"
+        return f"{info.suffix().upper()} file".strip()
+
+
 class _FolderAndLogDialog(QFileDialog):
+    icon_provider: _NameOnlyIconProvider
+
     def accept(self) -> None:
         view = self.findChild(QListView, "listView")
         edit = self.findChild(QLineEdit, "fileNameEdit")
@@ -94,6 +134,9 @@ def make_folder_dialog(parent: QWidget | None, title: str, start: str) -> QFileD
     dialog = _FolderAndLogDialog(parent, title, start)
     dialog.setFileMode(QFileDialog.FileMode.Directory)
     dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    dialog.setOption(QFileDialog.Option.DontResolveSymlinks, True)  # following a .lnk means opening it
+    dialog.icon_provider = _NameOnlyIconProvider()  # kept here because Qt doesn't take ownership
+    dialog.setIconProvider(dialog.icon_provider)
     dialog.setNameFilters(LOG_NAME_FILTERS)
     dialog.setSidebarUrls([QUrl("file:")] + [QUrl.fromLocalFile(str(p)) for p in sidebar_places()])
     dialog.setLabelText(QFileDialog.DialogLabel.Accept, "Add")
