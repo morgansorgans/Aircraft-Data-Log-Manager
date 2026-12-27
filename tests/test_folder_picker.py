@@ -156,3 +156,17 @@ def test_opens_documents_when_no_folder_remembered(app):
     dialog = make_folder_dialog(None, "Pick", "")
     assert os.path.samefile(dialog.directory().absolutePath(), default_start_folder())
     dialog.close()
+
+
+def test_skips_the_local_documents_folder_when_onedrive_has_the_real_one(app, tmp_path, monkeypatch):
+    from aircraft_log_manager.ui import folder_picker
+
+    home = tmp_path / "home"
+    (home / "Documents").mkdir(parents=True)
+    real = tmp_path / "OneDrive" / "Documents"
+    real.mkdir(parents=True)
+    monkeypatch.setattr(folder_picker.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(folder_picker, "default_start_folder", lambda: str(real))
+    dialog = make_folder_dialog(None, "Pick", str(home / "Documents"))
+    assert os.path.samefile(dialog.directory().absolutePath(), real)
+    dialog.close()

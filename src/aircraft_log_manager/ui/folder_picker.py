@@ -52,6 +52,16 @@ def default_start_folder() -> str:
     return docs if docs and Path(docs).is_dir() else str(Path.home())
 
 
+def _is_stale_local_documents(path: str) -> bool:
+    """True for C:\\Users\\<name>\\Documents when OneDrive keeps the real Documents elsewhere."""
+    real = default_start_folder()
+    local = Path.home() / "Documents"
+    try:
+        return Path(path).resolve() == local.resolve() and Path(real).resolve() != local.resolve()
+    except OSError:
+        return False
+
+
 class _FolderAndLogDialog(QFileDialog):
     def accept(self) -> None:
         picked = self.selectedFiles()
@@ -63,7 +73,7 @@ class _FolderAndLogDialog(QFileDialog):
 
 
 def make_folder_dialog(parent: QWidget | None, title: str, start: str) -> QFileDialog:
-    if not start or not Path(start).is_dir():
+    if not start or not Path(start).is_dir() or _is_stale_local_documents(start):
         start = default_start_folder()
     dialog = _FolderAndLogDialog(parent, title, start)
     dialog.setFileMode(QFileDialog.FileMode.Directory)
