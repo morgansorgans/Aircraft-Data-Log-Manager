@@ -50,6 +50,8 @@ Each time it starts, the app looks on GitHub for a newer version: the latest cha
 - **Started with the `.bat`**: the new version downloads in the background, and an **Update ready** button appears at the bottom of the window. Click it to restart and install, or carry on working and it installs the next time you start the app. If something goes wrong while installing, the old version is put back.
 - **The `.exe`**: a **New version** button opens the download page. The `.exe` doesn't replace itself.
 
+**While this repository is private**, updating needs a key from a GitHub account that can see it. The app shows **Updates need a GitHub key** at the bottom of the window: click it (or **Help → GitHub Key for Updates…**), follow the link to make a read-only key for this repository, and paste it in. Windows Credential Manager keeps it. When the key expires, the app asks for a new one. The downloads linked above need you to be signed in to that GitHub account.
+
 **Help → Check for Updates…** checks right away, and **Help → Update Automatically** turns the check at start off. Your log files and settings are not touched. Files of the app that you edited yourself are overwritten. Copies downloaded before this feature existed have to be replaced by hand once.
 
 ## Using it
@@ -166,6 +168,7 @@ src/aircraft_log_manager/
   scanner.py           finds log files in folders
   grouping.py          groups logs by flight and by overlapping times
   timefix.py           works out and applies time corrections
+  github_key.py        keeps the GitHub key for updates in Windows Credential Manager
   updater.py           finds, downloads and installs new versions (no UI code, unit tested)
   rename.py            rename templates, preview and apply (no UI code, unit tested)
   parsers/
