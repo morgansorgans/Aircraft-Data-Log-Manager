@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 pytest.importorskip("PySide6.QtWebEngineWidgets")
 
-from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from aircraft_log_manager.models import LogInfo, LogType  # noqa: E402
@@ -43,7 +43,8 @@ def window(tmp_path):
     yield w
     w.close()
     w.deleteLater()
-    app.processEvents()
+    # Delete the map page now: processEvents() leaves it until exit, where Qt WebEngine crashes on it.
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _until(condition):
