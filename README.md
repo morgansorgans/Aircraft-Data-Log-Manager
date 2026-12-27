@@ -60,6 +60,7 @@ Each time it starts, the app looks on GitHub for a newer version: the latest cha
 | --- | --- |
 | Load logs | **Add Folders…** (Ctrl/Shift-click to pick several folders or log files; folders are searched through their subfolders too), **Add Files…**, or drag files/folders onto the window |
 | See a log on the map | Click its row; its track is highlighted and the map zooms to it |
+| Find a log from the map | Click its track or pin; its row is selected in the list. If several logs are there, the popup lists the others under **Also here**: click a name to select that one instead |
 | Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
 | Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |
 | Fix wrong times | Tick logs, then **Logs → Correct Times…** (Ctrl+T) |

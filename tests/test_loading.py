@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 pytest.importorskip("PySide6.QtWebEngineWidgets")
 
-from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtCore import QSettings, Signal  # noqa: E402
 
 from aircraft_log_manager.models import LogInfo, LogType  # noqa: E402
 from aircraft_log_manager.ui import main_window  # noqa: E402
@@ -53,6 +53,8 @@ def window(tmp_path, monkeypatch):
 
 
 class _NoMap(QtWidgets.QWidget):
+    log_clicked = Signal(str)
+
     def __init__(self, _key):
         super().__init__()
 

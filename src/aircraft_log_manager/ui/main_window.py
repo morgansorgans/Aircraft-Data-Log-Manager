@@ -9,7 +9,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -141,6 +141,8 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.table, 1)
 
         self.map = MapView(self.settings.value("map/google_api_key", ""))
+        self.map.log_clicked.connect(self._select_from_map)
+        self._selecting_from_map = False
         self.details = LogDetails(self.model)
         self.details.add_param_column.connect(self.add_param_column)
         self.details.filter_on_param.connect(
@@ -533,10 +535,26 @@ class MainWindow(QMainWindow):
         if current.isValid():
             log = self._log_at(current)
             self.details.set_log(log)
-            if log.has_position:
+            if log.has_position and not self._selecting_from_map:  # the map already shows it, so don't zoom
                 self.map.select_log(str(log.path))
         else:
             self.details.set_log(None)
+
+    def _select_from_map(self, log_id: str) -> None:
+        row = next((r for r, l in enumerate(self.proxy.visible_logs()) if str(l.path) == log_id), None)
+        if row is None:
+            return
+        index = self.proxy.index(row, 0)
+        flags = QItemSelectionModel.SelectionFlag
+        sideways = self.table.horizontalScrollBar().value()
+        self._selecting_from_map = True
+        try:
+            self.table.selectionModel().setCurrentIndex(index, flags.ClearAndSelect | flags.Rows)
+        finally:
+            self._selecting_from_map = False
+        self.table.scrollTo(index)
+        self.table.horizontalScrollBar().setValue(sideways)
+        self.table.setFocus()  # so Space and the arrow keys work on the log just picked
 
     def rename_selected(self) -> None:
         logs = self._target_logs()
