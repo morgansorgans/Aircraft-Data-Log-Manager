@@ -39,6 +39,7 @@ from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
 from aircraft_log_manager.ui.rename_dialog import RenameDialog
 from aircraft_log_manager.ui.time_dialog import TimeDialog, load_corrections
+from aircraft_log_manager.ui.updates import Updates
 
 LOG_FILTER = "Flight logs (*.bin *.BIN *.log *.tlog *.ulg);;All files (*)"
 
@@ -208,6 +209,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction("Columns…").setMenu(self._columns_menu())
 
         action("Google Maps API Key…", self.set_google_key, None, settings_menu, toolbar=False)
+        self.updates = Updates(self, self.menuBar().addMenu("&Help"))
 
     def _columns_menu(self) -> QMenu:
         menu = QMenu("Columns", self)

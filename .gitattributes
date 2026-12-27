@@ -1,2 +1,4 @@
 # cmd.exe needs Windows line endings, also in GitHub's "Download ZIP".
 *.bat text eol=crlf
+# GitHub writes the commit into this file in every "Download ZIP", so the updater knows what is installed.
+src/aircraft_log_manager/build_commit.txt export-subst

@@ -24,7 +24,7 @@ aircraft-log-manager = "aircraft_log_manager.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aircraft_log_manager = ["ui/*.html", "ui/vendor/leaflet/*", "ui/vendor/leaflet/images/*"]
+aircraft_log_manager = ["build_commit.txt", "ui/*.html", "ui/vendor/leaflet/*", "ui/vendor/leaflet/images/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
