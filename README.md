@@ -68,6 +68,8 @@ Each time it starts, the app looks on GitHub for a newer version: the latest cha
 
 Hover over a red row to see why a log couldn't be read.
 
+**Logs in OneDrive.** The app has to read a log to list it, so adding a folder makes OneDrive download the online-only logs in it and its subfolders. Nothing outside the folders you add is downloaded. The bottom of the window says how many logs are being downloaded. **Stop** ends the loading, and so does closing the app; at most the few files being read at that moment still finish downloading.
+
 ### Filtering
 
 The bar above the list filters it as you type; the map follows the list.
