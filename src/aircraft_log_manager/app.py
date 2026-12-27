@@ -54,11 +54,11 @@ def _self_test(app: QApplication, window: MainWindow) -> int:
     print("self-test: window created, waiting for map", flush=True)
 
     def finish(ok: bool, result) -> None:
-        print(f"self-test: map loaded={ok}, setLogs is {result!r}", flush=True)
-        app.exit(0 if ok and result == "function" else 1)
+        print(f"self-test: map loaded={ok}, page has {result!r}", flush=True)
+        app.exit(0 if ok and result == "function function" else 1)
 
     def check(ok: bool) -> None:
-        window.map.page().runJavaScript("typeof window.setLogs", 0, lambda result: finish(ok, result))
+        window.map.page().runJavaScript("typeof window.setLogs + ' ' + typeof mapClicked", 0, lambda result: finish(ok, result))
 
     window.map.loadFinished.connect(check)
     QTimer.singleShot(30000, lambda: app.exit(2))

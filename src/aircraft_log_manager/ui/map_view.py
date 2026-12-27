@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QFile, QIODevice, QObject, QUrl, Signal, Slot
+from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
@@ -28,7 +29,27 @@ def _leaflet_css() -> str:
     return re.sub(r"url\(images/([\w.-]+\.png)\)", embed, (_VENDOR / "leaflet.css").read_text(encoding="utf-8"))
 
 
+def _webchannel_js() -> str:
+    """The page's side of QWebChannel, which Qt keeps in its resources."""
+    file = QFile(":/qtwebchannel/qwebchannel.js")
+    if not file.open(QIODevice.OpenModeFlag.ReadOnly):
+        raise RuntimeError("Qt's qwebchannel.js is missing")
+    return bytes(file.readAll().data()).decode()
+
+
+class _Bridge(QObject):
+    """The only object the map page can call."""
+
+    clicked = Signal(str)
+
+    @Slot(str)
+    def logClicked(self, log_id: str) -> None:
+        self.clicked.emit(log_id)
+
+
 class MapView(QWebEngineView):
+    log_clicked = Signal(str)  # path of the log whose track or pin was clicked
+
     def __init__(self, google_api_key: str = "", parent=None) -> None:
         super().__init__(parent)
         s = self.settings()
@@ -36,6 +57,11 @@ class MapView(QWebEngineView):
         self._ready = False
         self._logs_js: str | None = None
         self._selected: str | None = None
+        self._bridge = _Bridge(self)
+        self._bridge.clicked.connect(self._on_clicked)
+        channel = QWebChannel(self)
+        channel.registerObject("bridge", self._bridge)
+        self.page().setWebChannel(channel)
         self.loadFinished.connect(self._on_loaded)
         self.load_map(google_api_key)
 
@@ -51,6 +77,9 @@ class MapView(QWebEngineView):
                 .replace("/*__LEAFLET_CSS__*/", _leaflet_css())
                 .replace("/*__LEAFLET_JS__*/", (_VENDOR / "leaflet.js").read_text(encoding="utf-8"))
             )
+        html = html.replace("/*__WEBCHANNEL_JS__*/", _webchannel_js()).replace(
+            "/*__COMMON_JS__*/", (_HERE / "map_common.js").read_text(encoding="utf-8")
+        )
         # A real http origin keeps tile servers and the Google API key's referrer check happy.
         self.setHtml(html, QUrl("http://localhost/"))
 
@@ -60,6 +89,10 @@ class MapView(QWebEngineView):
             self.page().runJavaScript(self._logs_js)
             if self._selected:
                 self.select_log(self._selected)
+
+    def _on_clicked(self, log_id: str) -> None:
+        self._selected = log_id
+        self.log_clicked.emit(log_id)
 
     def set_logs(self, logs: list[LogInfo]) -> None:
         payload = [

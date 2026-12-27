@@ -2,6 +2,8 @@
 <html>
 <head>
 <meta charset="utf-8">
+<script>/*__WEBCHANNEL_JS__*/</script>
+<script>/*__COMMON_JS__*/</script>
 <style>html, body, #map { height: 100%; margin: 0; }</style>
 </head>
 <body>
@@ -10,18 +12,34 @@
   // Google Maps version, used when a Google Maps API key is set in Settings.
   let map, info, current = null, pending = null, pendingSelect = null;
   const layers = {};
-  const normal = { strokeColor: '#2563eb', strokeWeight: 2, strokeOpacity: 0.7 };
-  const selected = { strokeColor: '#dc2626', strokeWeight: 4, strokeOpacity: 1 };
+  const normal = { strokeColor: '#2563eb', strokeWeight: 2, strokeOpacity: 0.7, zIndex: 1 };
+  const selected = { strokeColor: '#dc2626', strokeWeight: 4, strokeOpacity: 1, zIndex: 2 };
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // Clicks go to the map, which works out the logs there: thin or covered tracks are hard to hit otherwise.
+  const mapZoom = () => map.getZoom();
+  const onPin = (x, y) => Math.abs(x) <= 13 && y >= -43 && y <= 3;  // the pin stands on its position
+  const showPopup = (node, at) => {
+    info.setContent(node);
+    info.setPosition({ lat: at[0], lng: at[1] });
+    info.open(map);
+  };
+
+  function highlight(id) {
+    if (current && layers[current]) layers[current].track.setOptions(normal);
+    current = id;
+    if (layers[id]) layers[id].track.setOptions(selected);
   }
 
   window.initMap = function () {
     map = new google.maps.Map(document.getElementById('map'), {
-      center: { lat: 20, lng: 0 }, zoom: 2, mapTypeId: 'hybrid'
+      center: { lat: 20, lng: 0 }, zoom: 2, mapTypeId: 'hybrid', clickableIcons: false
     });
     info = new google.maps.InfoWindow();
+    map.addListener('click', e => mapClicked(e.latLng.lat(), e.latLng.lng()));
+    map.addListener('mousemove', e => {
+      const over = mapHovered(map.getDiv(), e.latLng.lat(), e.latLng.lng());
+      map.setOptions({ draggableCursor: over ? 'pointer' : null });
+    });
     if (pending) window.setLogs(pending);
     if (pendingSelect) window.selectLog(pendingSelect);
   };
@@ -30,14 +48,14 @@
     if (!map) { pending = logs; return; }
     for (const id in layers) { layers[id].marker.setMap(null); layers[id].track.setMap(null); delete layers[id]; }
     current = null;
+    info.close();
+    rememberLogs(logs);
     const bounds = new google.maps.LatLngBounds();
     for (const log of logs) {
       const pos = { lat: log.lat, lng: log.lon };
-      const marker = new google.maps.Marker({ position: pos, map, title: log.name });
-      const html = '<b>' + escapeHtml(log.name) + '</b><br>' + escapeHtml(log.label);
-      marker.addListener('click', () => { info.setContent(html); info.open(map, marker); });
-      const track = new google.maps.Polyline({ path: log.track.map(p => ({ lat: p[0], lng: p[1] })), map, ...normal });
-      layers[log.id] = { marker, track, html };
+      const marker = new google.maps.Marker({ position: pos, map, clickable: false });
+      const track = new google.maps.Polyline({ path: log.track.map(p => ({ lat: p[0], lng: p[1] })), map, clickable: false, ...normal });
+      layers[log.id] = { log, marker, track };
       bounds.extend(pos);
     }
     if (logs.length === 1) { map.setCenter(bounds.getCenter()); map.setZoom(15); }
@@ -46,12 +64,10 @@
 
   window.selectLog = function (id) {
     if (!map) { pendingSelect = id; return; }
-    if (current && layers[current]) layers[current].track.setOptions(normal);
-    current = id;
+    highlight(id);
     const l = layers[id];
     if (!l) return;
-    l.track.setOptions(selected);
-    info.setContent(l.html); info.open(map, l.marker);
+    info.setContent(popupNode(l.log, [])); info.open(map, l.marker);
     const b = new google.maps.LatLngBounds();
     l.track.getPath().forEach(p => b.extend(p));
     if (!b.isEmpty()) map.fitBounds(b, 30);

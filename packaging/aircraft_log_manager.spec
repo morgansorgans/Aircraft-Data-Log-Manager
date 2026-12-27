@@ -22,7 +22,7 @@ hiddenimports = [
 _UI = SRC / "aircraft_log_manager" / "ui"
 datas = [
     (str(f), str(f.parent.relative_to(SRC)))
-    for f in [*_UI.glob("*.html"), *(_UI / "vendor").rglob("*")]
+    for f in [*_UI.glob("*.html"), *_UI.glob("*.js"), *(_UI / "vendor").rglob("*")]
     if f.is_file()
 ]
 datas.append((str(SRC / "aircraft_log_manager" / "build_commit.txt"), "aircraft_log_manager"))

@@ -6,6 +6,8 @@
 <!-- Leaflet is bundled with the app (vendor/leaflet) and inlined here by map_view.py. -->
 <style>/*__LEAFLET_CSS__*/</style>
 <script>/*__LEAFLET_JS__*/</script>
+<script>/*__WEBCHANNEL_JS__*/</script>
+<script>/*__COMMON_JS__*/</script>
 <style>html, body, #map { height: 100%; margin: 0; }</style>
 </head>
 <body>
@@ -22,25 +24,39 @@
   });
   L.control.layers({ 'Map': streets, 'Satellite': satellite }).addTo(map);
 
-  const layers = {};  // id -> {marker, track}
-  const normal = { color: '#2563eb', weight: 2, opacity: 0.7 };
+  const layers = {};  // id -> {log, marker, track}
+  const normal = { color: '#2563eb', weight: 2, opacity: 0.7, interactive: false };
   const selected = { color: '#dc2626', weight: 4, opacity: 1 };
   let current = null;
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // Clicks go to the map, which works out the logs there: thin or covered tracks are hard to hit otherwise.
+  const mapZoom = () => map.getZoom();
+  const onPin = (x, y) => Math.hypot(x, y) <= 10;
+  const popup = L.popup();
+  const showPopup = (node, at) => popup.setLatLng(at).setContent(node).openOn(map);
+  map.on('click', e => mapClicked(e.latlng.lat, e.latlng.lng));
+  map.on('mousemove', e => {
+    const over = mapHovered(map.getContainer(), e.latlng.lat, e.latlng.lng);
+    map.getContainer().style.cursor = over ? 'pointer' : '';
+  });
+
+  function highlight(id) {
+    if (current && layers[current]) layers[current].track.setStyle(normal);
+    current = id;
+    if (layers[id]) layers[id].track.setStyle(selected).bringToFront();
   }
 
   window.setLogs = function (logs) {
     for (const id in layers) { layers[id].marker.remove(); layers[id].track.remove(); }
     for (const k in layers) delete layers[k];
     current = null;
+    popup.remove();
+    rememberLogs(logs);
     const bounds = [];
     for (const log of logs) {
-      const marker = L.circleMarker([log.lat, log.lon], { radius: 7, color: '#1e3a8a', fillColor: '#3b82f6', fillOpacity: 0.9 }).addTo(map)
-        .bindPopup('<b>' + escapeHtml(log.name) + '</b><br>' + escapeHtml(log.label));
+      const marker = L.circleMarker([log.lat, log.lon], { radius: 7, color: '#1e3a8a', fillColor: '#3b82f6', fillOpacity: 0.9, interactive: false }).addTo(map);
       const track = L.polyline(log.track, normal).addTo(map);
-      layers[log.id] = { marker, track };
+      layers[log.id] = { log, marker, track };
       bounds.push([log.lat, log.lon]);
     }
     if (bounds.length === 1) map.setView(bounds[0], 15);
@@ -48,12 +64,10 @@
   };
 
   window.selectLog = function (id) {
-    if (current && layers[current]) layers[current].track.setStyle(normal);
-    current = id;
+    highlight(id);
     const l = layers[id];
     if (!l) return;
-    l.track.setStyle(selected).bringToFront();
-    l.marker.openPopup();
+    showPopup(popupNode(l.log, []), [l.log.lat, l.log.lon]);
     const b = l.track.getBounds();
     if (b.isValid()) map.fitBounds(b, { padding: [30, 30], maxZoom: 17 });
     else map.setView(l.marker.getLatLng(), 15);
