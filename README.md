@@ -73,6 +73,8 @@ Hover over a red row to see why a log couldn't be read.
 
 **Logs in OneDrive.** The app has to read a log to list it, so adding a folder makes OneDrive download the online-only logs in it and its subfolders. Nothing outside the folders you add is downloaded. The bottom of the window says how many logs are being downloaded. **Stop** ends the loading, and so does closing the app; at most the few files being read at that moment still finish downloading.
 
+**Logs you've loaded before** open almost at once, even after restarting the app. The app keeps the details it read from each log in `%LOCALAPPDATA%\AircraftLogManager`, so it doesn't read the log again, and OneDrive doesn't download it again, unless the file has changed. Renaming a log or moving it to another folder on the same drive is fine. The first load after an update of the app reads the logs again if the update changed how logs are read. To make the app read every log again, use **Settings → Forget Saved Log Details**.
+
 ### Filtering
 
 The bar above the list filters it as you type; the map follows the list.
@@ -167,6 +169,7 @@ src/aircraft_log_manager/
   app.py               entry point
   models.py            LogInfo: the summary read from each log
   scanner.py           finds log files in folders
+  cache.py             remembers the details of logs loaded before (no UI code, unit tested)
   grouping.py          groups logs by flight and by overlapping times
   timefix.py           works out and applies time corrections
   github_key.py        keeps the GitHub key for updates in Windows Credential Manager

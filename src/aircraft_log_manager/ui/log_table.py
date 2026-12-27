@@ -239,11 +239,12 @@ class LogTableModel(QAbstractTableModel):
         return sorted({name for log in self.logs for name in log.params})
 
     # --- helpers ------------------------------------------------------------
-    def add_log(self, log: LogInfo) -> None:
-        row = len(self.logs)
-        self.beginInsertRows(QModelIndex(), row, row)
-        self.logs.append(log)
-        self.endInsertRows()
+    def add_logs(self, logs: list[LogInfo]) -> None:
+        if logs:
+            row = len(self.logs)
+            self.beginInsertRows(QModelIndex(), row, row + len(logs) - 1)
+            self.logs.extend(logs)
+            self.endInsertRows()
 
     def remove_logs(self, logs: list[LogInfo]) -> None:
         drop = {id(l) for l in logs}

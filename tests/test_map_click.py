@@ -28,14 +28,14 @@ def _log(name, track):
 
 
 @pytest.fixture
-def window(tmp_path):
+def window(tmp_path, monkeypatch):
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
+    monkeypatch.setattr(main_window, "cache_file", lambda: tmp_path / "logs.db")
     w = main_window.MainWindow()
     w.show()
-    for log in (_log("east.bin", EAST), _log("north.bin", NORTH), _log("far.bin", FAR)):
-        w.model.add_log(log)
+    w.model.add_logs([_log("east.bin", EAST), _log("north.bin", NORTH), _log("far.bin", FAR)])
     w._logs_changed()
     _until(lambda: w.map._ready and not w._map_timer.isActive())
     _until(lambda: _js(w, "entries.length === 3 && bridge !== null"))

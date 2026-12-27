@@ -9,7 +9,17 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (
+    QItemSelectionModel,
+    QObject,
+    QRunnable,
+    QSettings,
+    QStandardPaths,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from aircraft_log_manager import APP_NAME, __version__
+from aircraft_log_manager.cache import LogCache, file_state
 from aircraft_log_manager.filters import PARAM_PREFIX, Rule
 from aircraft_log_manager.grouping import group_flights, group_overlaps
 from aircraft_log_manager.models import LogInfo
@@ -46,20 +57,25 @@ from aircraft_log_manager.ui.updates import Updates
 LOG_FILTER = "Flight logs (*.bin *.BIN *.log *.tlog *.ulg);;All files (*)"
 
 
+def cache_file() -> Path:
+    """On Windows: %LOCALAPPDATA%\\AircraftLogManager\\<app name>\\cache\\logs.db"""
+    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)) / "logs.db"
+
+
 class _Loading(QObject):
     """One run of loading, from the search for logs until the last one is read or the user stops it."""
 
-    found = Signal(object, object)  # self, list of (path, is online-only)
+    found = Signal(object, object, object)  # self, list of (path, is online-only) to read, LogInfos already known
     parsed = Signal(object, object)  # self, LogInfo
 
     def __init__(self) -> None:
         super().__init__()
         self.stopped = threading.Event()
 
-    def send(self, signal, result) -> None:
+    def send(self, signal, *results) -> None:
         if not self.stopped.is_set():
             try:
-                signal.emit(self, result)
+                signal.emit(self, *results)
             except RuntimeError:
                 pass  # the app was closed meanwhile
 
@@ -67,31 +83,39 @@ class _Loading(QObject):
 class _FindJob(QRunnable):
     """Search the chosen folders on a worker thread, as a big cloud folder can take minutes."""
 
-    def __init__(self, loading: _Loading, paths: list[Path], known: set[str]) -> None:
+    def __init__(self, loading: _Loading, paths: list[Path], known: set[str], cache: LogCache) -> None:
         super().__init__()
-        self.loading, self.paths, self.known = loading, paths, known
+        self.loading, self.paths, self.known, self.cache = loading, paths, known, cache
 
     def run(self) -> None:
-        found = []
+        found, cached = [], []
         try:
             for path in find_logs(self.paths, stopped=self.loading.stopped.is_set):
-                if str(path.resolve()) not in self.known:
+                if str(path.resolve()) in self.known:
+                    continue
+                log = self.cache.get(path)
+                if log is not None:
+                    cached.append(log)
+                else:
                     found.append((path, is_online_only(path)))
         except OSError:
             pass  # e.g. a folder deleted during the search: load what was found
-        self.loading.send(self.loading.found, found)
+        self.loading.send(self.loading.found, found, cached)
 
 
 class _ParseJob(QRunnable):
     """Parse one log on a worker thread so the window stays responsive."""
 
-    def __init__(self, loading: _Loading, path: Path) -> None:
+    def __init__(self, loading: _Loading, path: Path, cache: LogCache) -> None:
         super().__init__()
-        self.loading, self.path = loading, path
+        self.loading, self.path, self.cache = loading, path, cache
 
     def run(self) -> None:
         if not self.loading.stopped.is_set():
-            self.loading.send(self.loading.parsed, parse_log(self.path))
+            before = file_state(self.path)
+            log = parse_log(self.path)
+            self.cache.put(before, log)  # also when stopped meanwhile, so the work isn't lost
+            self.loading.send(self.loading.parsed, log)
 
 
 class MainWindow(QMainWindow):
@@ -102,10 +126,12 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.settings = QSettings()
         self.pool = QThreadPool.globalInstance()
+        self.cache = LogCache(cache_file())
         self._loading: _Loading | None = None
         self._searches = 0  # folder searches still running
         self._pending = 0  # logs found but not read yet
         self._total = 0
+        self._cached = 0  # logs that didn't have to be read, as they were loaded before
         self._queued: set[str] = set()  # paths found in this run
         self._online = 0  # how many of the logs being loaded have to be downloaded first
 
@@ -254,6 +280,8 @@ class MainWindow(QMainWindow):
         view_menu.addAction("Columns…").setMenu(self._columns_menu())
 
         action("Google Maps API Key…", self.set_google_key, None, settings_menu, toolbar=False)
+        action("Forget Saved Log Details", self.forget_saved_details, None, settings_menu, toolbar=False,
+               tip="Read every log from its file again the next time it is loaded")
         self.updates = Updates(self, self.menuBar().addMenu("&Help"))
 
     def _columns_menu(self) -> QMenu:
@@ -349,22 +377,28 @@ class MainWindow(QMainWindow):
             self._loading.found.connect(self._on_found)
             self._loading.parsed.connect(self._on_parsed)
         self._searches += 1
-        self.pool.start(_FindJob(self._loading, paths, self.model.paths()), 1)  # ahead of waiting logs
+        self.pool.start(_FindJob(self._loading, paths, self.model.paths(), self.cache), 1)  # ahead of waiting logs
         self._show_progress()
 
-    def _on_found(self, loading: _Loading, found: list[tuple[Path, bool]]) -> None:
+    def _on_found(self, loading: _Loading, found: list[tuple[Path, bool]], cached: list[LogInfo]) -> None:
         if loading is not self._loading:
             return  # sent just before the user pressed Stop
         self._searches -= 1
         # Another search in the same run may have found the same logs.
         new = [(path, online) for path, online in found if str(path) not in self._queued]
+        cached = [log for log in cached if str(log.path) not in self._queued]
         self._queued.update(str(path) for path, _ in new)
+        self._queued.update(str(log.path) for log in cached)
+        for log in cached:
+            restore_fix(log, self.corrections)
+        self.model.add_logs(cached)
+        self._cached += len(cached)
         self._pending += len(new)
         self._total += len(new)
         self._online += sum(online for _, online in new)
         for path, _ in new:
-            self.pool.start(_ParseJob(loading, path))
-        if self._total == 0 and self._searches == 0:
+            self.pool.start(_ParseJob(loading, path, self.cache))
+        if not (self._total or self._cached or self._searches):
             self._end_loading()
             self.statusBar().showMessage("No new log files found.", 5000)
         else:
@@ -374,7 +408,7 @@ class MainWindow(QMainWindow):
         if loading is not self._loading:
             return
         restore_fix(log, self.corrections)
-        self.model.add_log(log)
+        self.model.add_logs([log])
         self._pending -= 1
         self._after_step()
 
@@ -400,7 +434,7 @@ class MainWindow(QMainWindow):
 
     def _end_loading(self) -> None:
         self._loading = None
-        self._searches = self._pending = self._total = self._online = 0
+        self._searches = self._pending = self._total = self._cached = self._online = 0
         self._queued.clear()
         self.progress.hide()
         self.stop_button.hide()
@@ -705,6 +739,10 @@ class MainWindow(QMainWindow):
         self.settings.setValue("aircraft/names", json.dumps(self.model.aircraft_names))
         self._logs_changed()
         self.details.set_log(self.details.log)
+
+    def forget_saved_details(self) -> None:
+        self.cache.clear()
+        self.statusBar().showMessage("Forgotten. Clear the list and add the logs again to read them from their files.", 8000)
 
     def set_google_key(self) -> None:
         key, ok = QInputDialog.getText(

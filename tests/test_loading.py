@@ -34,6 +34,7 @@ def window(tmp_path, monkeypatch):
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
     monkeypatch.setattr(main_window, "MapView", _NoMap)
+    monkeypatch.setattr(main_window, "cache_file", lambda: tmp_path / "cache" / "logs.db")
     w = main_window.MainWindow()
     w.read = []
     w.gate = threading.Event()  # reading a log blocks until this is set, like a slow download
@@ -111,6 +112,38 @@ def test_says_how_many_logs_are_downloaded(window, logs, monkeypatch):
     monkeypatch.setattr(main_window, "is_online_only", lambda path: path.name < "03")
     window.load_paths([logs])
     _until(lambda: "3 are online-only" in window.statusBar().currentMessage())
+
+
+def test_logs_loaded_before_are_not_read_or_downloaded_again(window, logs, monkeypatch):
+    window.gate.set()
+    window.load_paths([logs])
+    _until(lambda: window._loading is None)
+    assert len(window.read) == 40
+    window.clear()
+    for i in range(20):
+        (logs / f"{i:02d}.bin").rename(logs / f"renamed {i:02d}.bin")
+    (logs / "new.bin").write_bytes(b"x")
+    monkeypatch.setattr(main_window, "is_online_only", lambda path: True)
+    messages = []
+    window.statusBar().messageChanged.connect(messages.append)
+    window.load_paths([logs])
+    _until(lambda: window._loading is None)
+    assert window.read[40:] == [logs / "new.bin"]
+    assert {l.path for l in window.model.logs} == set(logs.iterdir())
+    assert any("Reading 1 log(s). 1 are online-only" in m for m in messages)
+    assert "41 log(s) loaded" in window.statusBar().currentMessage()
+
+    window.clear()
+    window.load_paths([logs])  # nothing left to read
+    _until(lambda: window._loading is None)
+    assert len(window.read) == 41
+    assert "41 log(s) loaded" in window.statusBar().currentMessage()
+
+    window.forget_saved_details()
+    window.clear()
+    window.load_paths([logs])
+    _until(lambda: window._loading is None)
+    assert len(window.read) == 82
 
 
 def test_app_exits_while_a_log_is_still_downloading(tmp_path, logs):
