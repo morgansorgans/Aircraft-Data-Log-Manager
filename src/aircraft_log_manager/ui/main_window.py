@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressBar,
+    QPushButton,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -30,7 +32,7 @@ from aircraft_log_manager.filters import PARAM_PREFIX, Rule
 from aircraft_log_manager.grouping import group_flights, group_overlaps
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
-from aircraft_log_manager.scanner import find_logs
+from aircraft_log_manager.scanner import find_logs, is_online_only
 from aircraft_log_manager.timefix import clock_is_wrong, restore_fix
 from aircraft_log_manager.ui.filter_panel import FilterPanel
 from aircraft_log_manager.ui.folder_picker import choose_folders
@@ -44,20 +46,52 @@ from aircraft_log_manager.ui.updates import Updates
 LOG_FILTER = "Flight logs (*.bin *.BIN *.log *.tlog *.ulg);;All files (*)"
 
 
-class _ParseSignals(QObject):
-    done = Signal(object)  # LogInfo
+class _Loading(QObject):
+    """One run of loading, from the search for logs until the last one is read or the user stops it."""
+
+    found = Signal(object, object)  # self, list of (path, is online-only)
+    parsed = Signal(object, object)  # self, LogInfo
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stopped = threading.Event()
+
+    def send(self, signal, result) -> None:
+        if not self.stopped.is_set():
+            try:
+                signal.emit(self, result)
+            except RuntimeError:
+                pass  # the app was closed meanwhile
+
+
+class _FindJob(QRunnable):
+    """Search the chosen folders on a worker thread, as a big cloud folder can take minutes."""
+
+    def __init__(self, loading: _Loading, paths: list[Path], known: set[str]) -> None:
+        super().__init__()
+        self.loading, self.paths, self.known = loading, paths, known
+
+    def run(self) -> None:
+        found = []
+        try:
+            for path in find_logs(self.paths, stopped=self.loading.stopped.is_set):
+                if str(path.resolve()) not in self.known:
+                    found.append((path, is_online_only(path)))
+        except OSError:
+            pass  # e.g. a folder deleted during the search: load what was found
+        self.loading.send(self.loading.found, found)
 
 
 class _ParseJob(QRunnable):
     """Parse one log on a worker thread so the window stays responsive."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, loading: _Loading, path: Path) -> None:
         super().__init__()
-        self.path = path
-        self.signals = _ParseSignals()
+        self.loading, self.path = loading, path
 
     def run(self) -> None:
-        self.signals.done.emit(parse_log(self.path))
+        if not self.loading.stopped.is_set():
+            self.loading.send(self.loading.parsed, parse_log(self.path))
 
 
 class MainWindow(QMainWindow):
@@ -68,8 +102,12 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.settings = QSettings()
         self.pool = QThreadPool.globalInstance()
-        self._pending = 0
+        self._loading: _Loading | None = None
+        self._searches = 0  # folder searches still running
+        self._pending = 0  # logs found but not read yet
         self._total = 0
+        self._queued: set[str] = set()  # paths found in this run
+        self._online = 0  # how many of the logs being loaded have to be downloaded first
 
         self.model = LogTableModel(self)
         self.model.aircraft_names = self._load_aircraft_names()
@@ -123,6 +161,11 @@ class MainWindow(QMainWindow):
         self.progress.setMaximumWidth(220)
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.setToolTip("Stop loading. Logs already in the list stay there.")
+        self.stop_button.clicked.connect(self.stop_loading)
+        self.stop_button.hide()
+        self.statusBar().addPermanentWidget(self.stop_button)
         self.statusBar().showMessage("Add a folder or drop log files here to get started.")
 
         self._map_timer = QTimer(self, singleShot=True, interval=300)
@@ -299,39 +342,93 @@ class MainWindow(QMainWindow):
             self.load_paths([Path(f) for f in files])
 
     def load_paths(self, paths: list[Path]) -> None:
-        known = self.model.paths()
-        new = [p for p in find_logs(paths) if str(p.resolve()) not in known]
-        if not new:
-            self.statusBar().showMessage("No new log files found.", 5000)
-            return
+        if self._loading is None:
+            self._loading = _Loading()
+            self._loading.found.connect(self._on_found)
+            self._loading.parsed.connect(self._on_parsed)
+        self._searches += 1
+        self.pool.start(_FindJob(self._loading, paths, self.model.paths()), 1)  # ahead of waiting logs
+        self._show_progress()
+
+    def _on_found(self, loading: _Loading, found: list[tuple[Path, bool]]) -> None:
+        if loading is not self._loading:
+            return  # sent just before the user pressed Stop
+        self._searches -= 1
+        # Another search in the same run may have found the same logs.
+        new = [(path, online) for path, online in found if str(path) not in self._queued]
+        self._queued.update(str(path) for path, _ in new)
         self._pending += len(new)
         self._total += len(new)
-        self.progress.setRange(0, self._total)
-        self.progress.setValue(self._total - self._pending)
-        self.progress.show()
-        for path in new:
-            job = _ParseJob(path)
-            job.signals.done.connect(self._on_parsed)
-            self.pool.start(job)
+        self._online += sum(online for _, online in new)
+        for path, _ in new:
+            self.pool.start(_ParseJob(loading, path))
+        if self._total == 0 and self._searches == 0:
+            self._end_loading()
+            self.statusBar().showMessage("No new log files found.", 5000)
+        else:
+            self._after_step()
 
-    def _on_parsed(self, log: LogInfo) -> None:
+    def _on_parsed(self, loading: _Loading, log: LogInfo) -> None:
+        if loading is not self._loading:
+            return
         restore_fix(log, self.corrections)
         self.model.add_log(log)
         self._pending -= 1
+        self._after_step()
+
+    def _after_step(self) -> None:
+        if self._pending or self._searches:
+            self._show_progress()
+        else:
+            self._end_loading()
+            self._show_loaded()
+
+    def _show_progress(self) -> None:
+        self.progress.setRange(0, self._total)  # 0 to 0 shows a busy bar while searching
         self.progress.setValue(self._total - self._pending)
-        if self._pending == 0:
-            self.progress.hide()
-            self._total = 0
-            self._logs_changed()
-            self.table.resizeColumnsToContents()
-            bad = sum(1 for l in self.model.logs if l.error)
-            msg = f"{len(self.model.logs)} log(s) loaded"
-            if bad:
-                msg += f", {bad} could not be read (hover for details)"
-            wrong = sum(1 for l in self.model.logs if clock_is_wrong(l))
-            if wrong:
-                msg += f". {wrong} disagree(s) with GPS time: use Correct Times to fix"
+        self.progress.show()
+        self.stop_button.show()
+        if not self._total:
+            self.statusBar().showMessage("Looking for logs…")
+        else:
+            msg = f"Reading {self._total} log(s)"
+            if self._online:
+                msg += f". {self._online} are online-only, so OneDrive is downloading them"
             self.statusBar().showMessage(msg)
+
+    def _end_loading(self) -> None:
+        self._loading = None
+        self._searches = self._pending = self._total = self._online = 0
+        self._queued.clear()
+        self.progress.hide()
+        self.stop_button.hide()
+
+    def stop_loading(self) -> None:
+        """Drop every log not read yet. Files being read right now can't be interrupted; their result is ignored."""
+        if self._loading is None:
+            return
+        skipped = self._pending
+        self._loading.stopped.set()
+        self.pool.clear()
+        self._end_loading()
+        self._show_loaded(f"Stopped, {skipped} log(s) not read. " if skipped else "Stopped. ")
+
+    def closeEvent(self, event) -> None:
+        # Without this the app keeps running unseen, reading (and downloading) every log still waiting.
+        self.stop_loading()
+        super().closeEvent(event)
+
+    def _show_loaded(self, prefix: str = "") -> None:
+        self._logs_changed()
+        self.table.resizeColumnsToContents()
+        bad = sum(1 for l in self.model.logs if l.error)
+        msg = f"{prefix}{len(self.model.logs)} log(s) loaded"
+        if bad:
+            msg += f", {bad} could not be read (hover for details)"
+        wrong = sum(1 for l in self.model.logs if clock_is_wrong(l))
+        if wrong:
+            msg += f". {wrong} disagree(s) with GPS time: use Correct Times to fix"
+        self.statusBar().showMessage(msg)
 
     def _logs_changed(self) -> None:
         """Re-group flights and refresh everything that summarises the loaded logs."""

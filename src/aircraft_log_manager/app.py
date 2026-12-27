@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -29,7 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     # Files or folders passed on the command line (or dropped onto the .exe) are loaded at start.
     if len(argv) > 1:
         window.load_paths([Path(a) for a in argv[1:]])
-    return app.exec()
+    code = app.exec()
+    if not window.pool.waitForDone(2000):
+        # A log is still being read, maybe downloading from OneDrive. Qt would wait for it, unseen.
+        window.settings.sync()
+        os._exit(code)
+    return code
 
 
 def _self_test(app: QApplication, window: MainWindow) -> int:

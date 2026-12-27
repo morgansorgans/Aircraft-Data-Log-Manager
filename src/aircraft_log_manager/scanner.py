@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+import os
+import stat
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from aircraft_log_manager.models import LogType
@@ -19,8 +21,25 @@ def log_type_for(path: Path) -> LogType:
     return EXTENSIONS.get(path.suffix.lower(), LogType.UNKNOWN)
 
 
-def find_logs(paths: Iterable[Path | str], recursive: bool = True) -> Iterator[Path]:
-    """Yield every supported log file in ``paths`` (files or folders), without duplicates."""
+# Windows sets these on files that are only in the cloud. Reading such a file downloads it.
+_ONLINE_ONLY = 0x400000 | stat.FILE_ATTRIBUTE_OFFLINE  # RECALL_ON_DATA_ACCESS, which ``stat`` has no name for
+
+
+def is_online_only(path: Path) -> bool:
+    """Whether OneDrive (or similar) would have to download the file. Checking doesn't download it."""
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & _ONLINE_ONLY)
+    except OSError:
+        return False
+
+
+def find_logs(
+    paths: Iterable[Path | str], recursive: bool = True, stopped: Callable[[], bool] = lambda: False
+) -> Iterator[Path]:
+    """Yield every supported log file in ``paths`` (files or folders), without duplicates.
+
+    ``stopped`` is asked before each file, so a search through a huge folder can be ended early.
+    """
     seen: set[Path] = set()
     for p in map(Path, paths):
         if p.is_file():
@@ -30,7 +49,9 @@ def find_logs(paths: Iterable[Path | str], recursive: bool = True) -> Iterator[P
         else:
             continue
         for c in candidates:
-            if c.is_file() and log_type_for(c) is not LogType.UNKNOWN:
+            if stopped():
+                return
+            if log_type_for(c) is not LogType.UNKNOWN and c.is_file():
                 key = c.resolve()
                 if key not in seen:
                     seen.add(key)
