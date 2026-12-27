@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
 
     # --- loading --------------------------------------------------------------
     def add_folder(self) -> None:
-        start = self.settings.value("last_dir", str(Path.home()))
+        start = self.settings.value("last_dir", "")  # empty: the picker opens the real Documents folder
         folders = choose_folders(self, "Choose folders with logs (Ctrl/Shift-click to pick several)", start)
         if folders:
             first = folders[0]

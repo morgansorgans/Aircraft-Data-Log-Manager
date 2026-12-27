@@ -131,3 +131,28 @@ def test_lists_every_kind_of_subfolder(app, tmp_path):
     dialog.close()
     print("filter:", dialog.filter(), "shown:", len(shown), "expected:", len(expected))
     assert not expected - shown, f"missing: {sorted(expected - shown)}"
+
+
+def test_sidebar_has_onedrive_and_documents(app, tmp_path, monkeypatch):
+    from PySide6.QtCore import QStandardPaths
+
+    from aircraft_log_manager.ui.folder_picker import sidebar_places
+
+    onedrive = tmp_path / "OneDrive"
+    onedrive.mkdir()
+    monkeypatch.setenv("OneDrive", str(onedrive))
+    dialog = make_folder_dialog(None, "Pick", str(tmp_path))
+    sidebar = [u.toLocalFile() for u in dialog.sidebarUrls()]
+    assert os.path.normcase(str(onedrive)) in [os.path.normcase(os.path.normpath(p)) for p in sidebar if p]
+    docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    if os.path.isdir(docs):
+        assert any(os.path.samefile(p, docs) for p in sidebar_places())
+    dialog.close()
+
+
+def test_opens_documents_when_no_folder_remembered(app):
+    from aircraft_log_manager.ui.folder_picker import default_start_folder
+
+    dialog = make_folder_dialog(None, "Pick", "")
+    assert os.path.samefile(dialog.directory().absolutePath(), default_start_folder())
+    dialog.close()

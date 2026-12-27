@@ -8,11 +8,48 @@ picked alongside folders.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from PySide6.QtCore import QDir, QStandardPaths, QUrl
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QListView, QTreeView, QWidget
 
 LOG_NAME_FILTERS = ["Flight logs and folders (*.bin *.BIN *.log *.LOG *.tlog *.TLOG *.ulg *.ULG)", "All files (*)"]
+
+
+def sidebar_places() -> list[Path]:
+    """Folders for the dialog's sidebar, like the places in Explorer's navigation pane.
+
+    Qt's own dialog only lists the home folder. With OneDrive backing up Documents and Desktop,
+    C:\\Users\\<name>\\Documents is a nearly empty local folder and the real one lives under
+    OneDrive, so add Windows' actual Desktop/Documents/Downloads locations and the OneDrive folders.
+    """
+    places: list[Path] = []
+
+    def add(path: str | None) -> None:
+        if path:
+            p = Path(path)
+            if p.is_dir() and p not in places:
+                places.append(p)
+
+    add(str(Path.home()))
+    for location in (
+        QStandardPaths.StandardLocation.DesktopLocation,
+        QStandardPaths.StandardLocation.DocumentsLocation,
+        QStandardPaths.StandardLocation.DownloadLocation,
+    ):
+        add(QStandardPaths.writableLocation(location))
+    for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        add(os.environ.get(var))
+    for drive in QDir.drives():
+        add(drive.absoluteFilePath())
+    return places
+
+
+def default_start_folder() -> str:
+    """Where to open the dialog when there's no remembered folder: the real Documents folder."""
+    docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return docs if docs and Path(docs).is_dir() else str(Path.home())
 
 
 class _FolderAndLogDialog(QFileDialog):
@@ -26,10 +63,13 @@ class _FolderAndLogDialog(QFileDialog):
 
 
 def make_folder_dialog(parent: QWidget | None, title: str, start: str) -> QFileDialog:
+    if not start or not Path(start).is_dir():
+        start = default_start_folder()
     dialog = _FolderAndLogDialog(parent, title, start)
     dialog.setFileMode(QFileDialog.FileMode.Directory)
     dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
     dialog.setNameFilters(LOG_NAME_FILTERS)
+    dialog.setSidebarUrls([QUrl("file:")] + [QUrl.fromLocalFile(str(p)) for p in sidebar_places()])
     dialog.setLabelText(QFileDialog.DialogLabel.Accept, "Add")
     dialog.setLabelText(QFileDialog.DialogLabel.FileName, "Selected:")
     for view in dialog.findChildren(QListView) + dialog.findChildren(QTreeView):
