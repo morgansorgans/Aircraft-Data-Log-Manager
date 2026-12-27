@@ -83,3 +83,51 @@ def test_can_mix_folders_and_files(app, log_dir):
     _pick(app, dialog, view, {"px4.ulg", "flight_b"})
     assert dialog.result() == QtWidgets.QDialog.DialogCode.Accepted
     assert {os.path.basename(p) for p in dialog.selectedFiles()} == {"px4.ulg", "flight_b"}
+
+
+def _windows_attrs(path, attrs):
+    import ctypes
+
+    assert ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs)
+
+
+def test_lists_every_kind_of_subfolder(app, tmp_path):
+    """morgan saw only one subfolder in a folder that has many (Windows, under OneDrive)."""
+    expected = set()
+    for i in range(150):
+        (tmp_path / f"flight {i:03d}").mkdir()
+        expected.add(f"flight {i:03d}")
+    for name in ("2026.12.01 field", "logs.bin", "Ünïcode flüge", "x" * 80):
+        (tmp_path / name).mkdir()
+        expected.add(name)
+    if os.name == "nt":
+        import subprocess
+
+        for name, attrs in (("readonly", 0x1), ("system", 0x4), ("readonly+system", 0x5)):
+            (tmp_path / name).mkdir()
+            _windows_attrs(tmp_path / name, attrs)
+            expected.add(name)
+        # A folder with a custom look, as Explorer and OneDrive make them.
+        custom = tmp_path / "custom icon"
+        custom.mkdir()
+        (custom / "desktop.ini").write_text("[.ShellClassInfo]\nIconResource=C:\\Windows\\System32\\shell32.dll,4\n")
+        _windows_attrs(custom / "desktop.ini", 0x6)
+        _windows_attrs(custom, 0x1)
+        expected.add("custom icon")
+        (tmp_path / "junction target").mkdir()
+        expected.add("junction target")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(tmp_path / "junction"), str(tmp_path / "junction target")],
+                       check=True, capture_output=True)
+        expected.add("junction")
+
+    dialog = make_folder_dialog(None, "Pick", str(tmp_path))
+    view = dialog.findChild(QtWidgets.QListView, "listView")
+    dialog.show()
+    deadline = time.monotonic() + 20
+    while len(_names(view)) < len(expected) and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    shown = set(_names(view))
+    dialog.close()
+    print("filter:", dialog.filter(), "shown:", len(shown), "expected:", len(expected))
+    assert not expected - shown, f"missing: {sorted(expected - shown)}"
