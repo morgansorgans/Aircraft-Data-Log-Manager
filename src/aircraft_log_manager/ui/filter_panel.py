@@ -108,7 +108,7 @@ class RuleRow(QWidget):
         self.value.setPlaceholderText({"date": "YYYY-MM-DD", "number": "value"}.get(f.kind, "text") if f else "")
         rule = self.rule()
         bad = self.value.isEnabled() and self.value.text().strip() and not rule.is_valid()
-        self.value.setStyleSheet("background:#fdd" if bad else "")
+        self.value.setStyleSheet("background:#fdd; color:black" if bad else "")
 
     def _on_field_changed(self) -> None:
         self._update_ops()

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 from aircraft_log_manager.filters import LogFilter
 from aircraft_log_manager.models import LogInfo
@@ -39,6 +39,11 @@ def fmt_param(value: float | None) -> str:
     if value is None:
         return ""
     return str(int(value)) if float(value).is_integer() else f"{value:.6g}"
+
+
+def _dark_theme() -> bool:
+    """True when the theme draws light text, so rows need dark shading to stay readable."""
+    return QGuiApplication.palette().color(QPalette.ColorRole.Text).lightness() > 127
 
 
 @dataclass(frozen=True)
@@ -172,10 +177,12 @@ class LogTableModel(QAbstractTableModel):
                 tip += f"\nThis log's time is {off} from GPS time. Use Logs > Correct Times to fix it."
             return tip
         if role == Qt.ItemDataRole.ForegroundRole and log.error:
-            return QColor(Qt.GlobalColor.red)
+            return QColor(255, 140, 140) if _dark_theme() else QColor(Qt.GlobalColor.red)
         if role == Qt.ItemDataRole.BackgroundRole and self.group_shading:
             group = log.flight_group if self.group_shading == "flight" else log.overlap_group
-            return QColor(232, 240, 254) if group and group % 2 else None
+            if not group or group % 2 == 0:
+                return None
+            return QColor(38, 62, 100) if _dark_theme() else QColor(232, 240, 254)
         if role == SORT_ROLE:
             return col.sort(log)
         if role == Qt.ItemDataRole.DisplayRole:
