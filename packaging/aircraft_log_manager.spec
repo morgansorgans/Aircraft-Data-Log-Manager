@@ -25,6 +25,7 @@ datas = [
     for f in [*_UI.glob("*.html"), *(_UI / "vendor").rglob("*")]
     if f.is_file()
 ]
+datas.append((str(SRC / "aircraft_log_manager" / "build_commit.txt"), "aircraft_log_manager"))
 
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],

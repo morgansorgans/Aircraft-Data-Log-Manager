@@ -32,7 +32,7 @@ If Windows says **Smart App Control** blocked it, there is no "Run anyway". Use 
 
 The first run installs Python 3.14 for your user account if you don't have Python 3.12 to 3.14, then downloads the libraries (about 300 MB) and opens the app. Later runs open the app straight away. You can drop log files or folders onto the `.bat` to open them.
 
-The libraries are kept in `%LOCALAPPDATA%\AircraftLogManager`, so you can replace the app folder with a newer one without downloading them again. Delete that folder to undo the setup.
+The libraries are kept in `%LOCALAPPDATA%\AircraftLogManager`, so an update doesn't download them again unless it needs new ones. Delete that folder to undo the setup.
 
 **What may still be blocked.** Smart App Control also checks each library file. The window and map library (PySide6) is signed. These are not signed, so Windows allows them only if Microsoft's cloud service already knows them as safe:
 
@@ -42,6 +42,15 @@ The libraries are kept in `%LOCALAPPDATA%\AircraftLogManager`, so you can replac
 | fastcrc, and pymavlink's fast indexer | Logs load more slowly |
 
 The first run tests each one and tells you which were blocked.
+
+## Updates
+
+Each time it starts, the app looks on GitHub for a newer version: the latest change on `main` whose tests and Windows build passed.
+
+- **Started with the `.bat`**: the new version downloads in the background, and an **Update ready** button appears at the bottom of the window. Click it to restart and install, or carry on working and it installs the next time you start the app. If something goes wrong while installing, the old version is put back.
+- **The `.exe`**: a **New version** button opens the download page. The `.exe` doesn't replace itself.
+
+**Help → Check for Updates…** checks right away, and **Help → Update Automatically** turns the check at start off. Your log files and settings are not touched. Files of the app that you edited yourself are overwritten. Copies downloaded before this feature existed have to be replaced by hand once.
 
 ## Using it
 
@@ -155,6 +164,7 @@ src/aircraft_log_manager/
   scanner.py           finds log files in folders
   grouping.py          groups logs by flight and by overlapping times
   timefix.py           works out and applies time corrections
+  updater.py           finds, downloads and installs new versions (no UI code, unit tested)
   rename.py            rename templates, preview and apply (no UI code, unit tested)
   parsers/
     dataflash.py       .bin / .log  (pymavlink DFReader)
@@ -165,6 +175,7 @@ src/aircraft_log_manager/
     log_table.py       the log list
     time_dialog.py     time correction dialog with live preview
     rename_dialog.py   batch rename dialog with live preview
+    updates.py         Help menu entries and the update button
     map_view.py        embedded map (map_leaflet.html / map_google.html)
     vendor/leaflet/    bundled Leaflet map library (BSD-2-Clause)
 Start Aircraft Log Manager.bat   runs from source, installing Python if needed

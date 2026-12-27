@@ -30,6 +30,10 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Record the commit for the updater
+        shell: pwsh
+        run: Set-Content src/aircraft_log_manager/build_commit.txt $env:GITHUB_SHA
+
       - name: Build .exe with PyInstaller
         run: pyinstaller packaging/aircraft_log_manager.spec --noconfirm
 
@@ -104,6 +108,7 @@ jobs:
           Copy-Item "Start Aircraft Log Manager.bat", README.md, requirements.txt "out/$name"
           Copy-Item packaging/run_app.pyw, packaging/check_libraries.py "out/$name/packaging"
           Copy-Item src "out/$name/src" -Recurse
+          Set-Content "out/$name/src/aircraft_log_manager/build_commit.txt" $env:GITHUB_SHA
           "SOURCE_FOLDER=$name" >> $env:GITHUB_ENV
 
       - uses: actions/upload-artifact@v4
@@ -153,6 +158,25 @@ jobs:
           }
           $p | Format-Table Id, MainWindowTitle
           if ($p.MainWindowTitle -notlike "Aircraft*") { throw "No app window" }
+          $p | Stop-Process
+
+      - name: A downloaded update installs at the next start
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $app = "$env:RUNNER_TEMP/My logs & (test)"
+          & "$env:LOCALAPPDATA/AircraftLogManager/venv/Scripts/python.exe" tests/stage_update.py $app
+          if ($LASTEXITCODE -ne 0) { throw "Could not prepare the update" }
+          $env:PATH = "$env:SystemRoot\System32"
+          $null | & "$app/Start Aircraft Log Manager.bat"
+          foreach ($i in 1..45) {
+            Start-Sleep 2
+            $p = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object MainWindowTitle
+            if ($p) { break }
+          }
+          $p | Format-Table Id, MainWindowTitle
+          if ($p.MainWindowTitle -notlike "Updated app*") { throw "The new version did not open" }
+          if (Test-Path "$app/packaging/removed.txt") { throw "A file the new version dropped is still there" }
           $p | Stop-Process
 
       - name: Check which library files are signed

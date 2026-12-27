@@ -24,8 +24,8 @@ if errorlevel 1 goto setup
 
 :run
 if "%~1"=="--self-test" goto self_test
-start "" "%VENV%\Scripts\pythonw.exe" "%APP%packaging\run_app.pyw" %*
-exit /b 0
+rem One line, because an update may replace this file as soon as Python starts.
+start "" "%VENV%\Scripts\pythonw.exe" "%APP%packaging\run_app.pyw" %* & exit /b 0
 
 :self_test
 "%VENV%\Scripts\python.exe" "%APP%packaging\run_app.pyw" --self-test

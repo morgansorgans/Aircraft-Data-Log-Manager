@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     if "--self-test" in argv:
         # Used by the build workflow to check the packaged .exe starts and has every module it needs.
         return _self_test(app, window)
+    window.updates.check_at_start()
     # Files or folders passed on the command line (or dropped onto the .exe) are loaded at start.
     if len(argv) > 1:
         window.load_paths([Path(a) for a in argv[1:]])
