@@ -170,3 +170,11 @@ def test_skips_the_local_documents_folder_when_onedrive_has_the_real_one(app, tm
     dialog = make_folder_dialog(None, "Pick", str(home / "Documents"))
     assert os.path.samefile(dialog.directory().absolutePath(), real)
     dialog.close()
+
+
+def test_add_with_nothing_selected_does_not_add_the_open_folder(app, log_dir):
+    dialog, view = _open(app, log_dir)
+    accepted = _pick(app, dialog, view, set())
+    assert accepted == []
+    assert dialog.isVisible()
+    dialog.close()

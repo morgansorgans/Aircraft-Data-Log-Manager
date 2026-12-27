@@ -12,7 +12,16 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QStandardPaths, QUrl
-from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog, QListView, QTreeView, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QLineEdit,
+    QListView,
+    QTreeView,
+    QWidget,
+)
 
 LOG_NAME_FILTERS = ["Flight logs and folders (*.bin *.BIN *.log *.LOG *.tlog *.TLOG *.ulg *.ULG)", "All files (*)"]
 
@@ -64,6 +73,13 @@ def _is_stale_local_documents(path: str) -> bool:
 
 class _FolderAndLogDialog(QFileDialog):
     def accept(self) -> None:
+        view = self.findChild(QListView, "listView")
+        edit = self.findChild(QLineEdit, "fileNameEdit")
+        if view is not None and not view.selectionModel().hasSelection() and not (edit and edit.text().strip()):
+            # Qt would add the whole open folder. Under OneDrive that can mean scanning (and downloading)
+            # all of Documents, so only add what the user actually picked.
+            QApplication.beep()
+            return
         picked = self.selectedFiles()
         # Qt's folder mode refuses to accept when only files are selected, so accept those ourselves.
         if picked and any(Path(p).is_file() for p in picked):
@@ -92,7 +108,7 @@ def make_folder_dialog(parent: QWidget | None, title: str, start: str) -> QFileD
 def choose_folders(parent: QWidget | None, title: str, start: str) -> list[Path]:
     """Show the dialog and return the chosen folders and log files (empty if cancelled).
 
-    With nothing selected, Add returns the folder currently open in the dialog.
+    Add does nothing until something is selected, so it never adds the whole open folder by accident.
     """
     dialog = make_folder_dialog(parent, title, start)
     if not dialog.exec():
