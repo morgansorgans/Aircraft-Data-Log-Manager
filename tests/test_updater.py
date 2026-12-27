@@ -1,6 +1,8 @@
+import http.server
 import io
 import json
 import shutil
+import threading
 import zipfile
 
 import pytest
@@ -149,3 +151,63 @@ def test_git_clone_is_left_alone(root):
     updater.download(updater.Update(NEW, ""), root)
     (root / ".git").mkdir()
     assert not updater.install_waiting(root)
+
+
+# --- private repository ---------------------------------------------------------------
+@pytest.fixture
+def server(monkeypatch):
+    """A stand-in for GitHub that passes the download on to another server, like the real one."""
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen[self.path] = self.headers.get("Authorization")
+            code = int(self.path.rsplit("/", 1)[1])
+            self.send_response(code)
+            if code == 302:
+                self.send_header("Location", "/other/200")
+            if "limited" in self.path:
+                self.send_header("x-ratelimit-remaining", "0")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    yield f"http://127.0.0.1:{httpd.server_port}", seen
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_key_goes_to_github_but_not_to_the_download_server(server, monkeypatch):
+    url, seen = server
+    monkeypatch.setattr(updater.github_key, "load", lambda: "secret")
+    updater._get(f"{url}/zip/302")
+    assert seen == {"/zip/302": "Bearer secret", "/other/200": None}
+
+
+@pytest.mark.parametrize(
+    "key, path, needs_key",
+    [("", "a/404", True), ("old", "a/401", True), ("k", "a/404", True), ("k", "a/403", True),
+     ("k", "limited/403", False), ("", "a/403", False), ("", "a/500", False)],
+)
+def test_asks_for_a_key_only_when_that_is_the_problem(server, monkeypatch, key, path, needs_key):
+    monkeypatch.setattr(updater.github_key, "load", lambda: key)
+    with pytest.raises(updater.UpdateError) as caught:
+        updater._get(f"{server[0]}/{path}")
+    assert isinstance(caught.value, updater.AccessError) == needs_key
+
+
+@pytest.mark.skipif(not updater.github_key.available(), reason="uses Windows Credential Manager")
+def test_key_is_kept_by_windows():
+    target = "AircraftLogManager/test"
+    try:
+        updater.github_key.save("github_pat_äbc", target)
+        assert updater.github_key.load(target) == "github_pat_äbc"
+    finally:
+        updater.github_key.save("", target)
+    assert updater.github_key.load(target) == ""
+    updater.github_key.save("", target)  # removing it twice is fine

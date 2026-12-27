@@ -22,6 +22,8 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from aircraft_log_manager import github_key
+
 REPO = "morgansorgans/Aircraft-Data-Log-Manager"
 API = f"https://api.github.com/repos/{REPO}"
 PACKAGE = Path(__file__).resolve().parent
@@ -36,6 +38,10 @@ OWN_FOLDERS = ("src/aircraft_log_manager", "packaging")
 
 class UpdateError(Exception):
     """The message is shown to the user."""
+
+
+class AccessError(UpdateError):
+    """The repository is private, and the user's GitHub key is missing or doesn't open it."""
 
 
 @dataclass
@@ -71,11 +77,20 @@ def install_kind(root: Path = ROOT) -> str:
 # --- finding and downloading ----------------------------------------------------
 def _get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "AircraftLogManager"})
+    key = github_key.load()
+    if key:
+        # Unredirected: GitHub sends the download on to another server, which must not get the key.
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return response.read()
     except urllib.error.HTTPError as exc:
-        if exc.code in (403, 429):
+        limited = exc.code == 429 or (exc.code == 403 and (not key or exc.headers.get("x-ratelimit-remaining") == "0"))
+        if exc.code == 401 or (key and exc.code in (403, 404) and not limited):
+            raise AccessError("GitHub did not accept the key. It may have expired, or not cover this app.") from exc
+        if exc.code == 404:  # what GitHub answers for a private repository
+            raise AccessError("The app's GitHub page is private, so updates need a GitHub key.") from exc
+        if limited:
             raise UpdateError("GitHub is limiting requests from this network. Try again in an hour.") from exc
         raise UpdateError(f"GitHub answered with error {exc.code}.") from exc
     except OSError as exc:
@@ -112,7 +127,7 @@ def find_update(current: str | None) -> Update | None:
 
 def download(update: Update, root: Path = ROOT) -> None:
     """Put the new version in the waiting folder, to be installed at the next start."""
-    data = _get(f"https://github.com/{REPO}/archive/{update.commit}.zip")
+    data = _get(f"{API}/zipball/{update.commit}")
     home = update_dir()
     try:
         shutil.rmtree(home, ignore_errors=True)
