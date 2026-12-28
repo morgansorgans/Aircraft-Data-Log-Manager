@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QPalette  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from aircraft_log_manager.models import LogInfo, LogType  # noqa: E402
-from aircraft_log_manager.ui.log_table import LogTableModel  # noqa: E402
+from aircraft_log_manager.ui.log_table import LogTableModel, heading_color  # noqa: E402
 
 
 def _luminance(color: QColor) -> float:
@@ -24,7 +24,7 @@ def _contrast(a: QColor, b: QColor) -> float:
 
 
 @pytest.mark.parametrize("text, base", [("white", "#2c2c2c"), ("black", "white")])
-def test_shaded_rows_are_readable_in_dark_and_light_themes(text, base):
+def test_headings_and_error_rows_are_readable_in_dark_and_light_themes(text, base):
     app = QApplication.instance() or QApplication([])
     before = app.palette()
     palette = QPalette(before)
@@ -34,13 +34,10 @@ def test_shaded_rows_are_readable_in_dark_and_light_themes(text, base):
     try:
         model = LogTableModel()
         log = LogInfo(path=Path("a.bin"), log_type=LogType.DATAFLASH)
-        log.flight_group = 1
         model.logs = [log]
-        model.group_shading = "flight"
-        shade = model.data(model.index(0, 0), Qt.ItemDataRole.BackgroundRole)
-        assert _contrast(shade, QColor(text)) >= 7
-        assert shade != QColor(base)
+        assert _contrast(heading_color(), QColor(text)) >= 7
+        assert heading_color() != QColor(base)
         log.error = "broken"
-        assert _contrast(shade, model.data(model.index(0, 0), Qt.ItemDataRole.ForegroundRole)) >= 3
+        assert _contrast(QColor(base), model.data(model.index(0, 0), Qt.ItemDataRole.ForegroundRole)) >= 3
     finally:
         app.setPalette(before)

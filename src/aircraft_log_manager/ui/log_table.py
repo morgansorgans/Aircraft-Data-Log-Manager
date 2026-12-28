@@ -9,6 +9,7 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyMod
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 from aircraft_log_manager.filters import LogFilter
+from aircraft_log_manager.headings import GROUPINGS, NONE, LogGroup, Place, make_groups
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.timefix import clock_is_wrong, format_offset
 
@@ -42,8 +43,13 @@ def fmt_param(value: float | None) -> str:
 
 
 def _dark_theme() -> bool:
-    """True when the theme draws light text, so rows need dark shading to stay readable."""
+    """True when the theme draws light text, so colors have to be chosen to stay readable with it."""
     return QGuiApplication.palette().color(QPalette.ColorRole.Text).lightness() > 127
+
+
+def heading_color() -> QColor:
+    """Background of the headings of grouped logs."""
+    return QColor(38, 62, 100) if _dark_theme() else QColor(232, 240, 254)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,9 @@ def _num(v):
 
 
 class LogTableModel(QAbstractTableModel):
+    """One row per log, followed by one row per heading while the logs are grouped. The proxy sorts
+    each heading to the top of its logs."""
+
     checkedChanged = Signal()
 
     def __init__(self, parent=None) -> None:
@@ -68,7 +77,10 @@ class LogTableModel(QAbstractTableModel):
         self.logs: list[LogInfo] = []
         self.checked: set[int] = set()  # id() of checked LogInfo objects
         self.aircraft_names: dict[str, str] = {}
-        self.group_shading: str | None = None  # shade rows by "flight" or "overlap" group
+        self.places: list[Place] = []  # locations the user has named
+        self.group_by = NONE  # a key of headings.GROUPINGS
+        self.groups: list[LogGroup] = []  # one heading each, in the order to list them
+        self._rank: dict[int, int] = {}  # id() of a LogInfo: position of its group in self.groups
         self.param_columns: list[str] = []
         self.base_columns = [
             Column("File", lambda l: l.path.name, lambda l: l.path.name.lower(), "Tick logs to act on them"),
@@ -140,7 +152,7 @@ class LogTableModel(QAbstractTableModel):
 
     # --- Qt model API -------------------------------------------------------
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.logs)
+        return 0 if parent.isValid() else len(self.logs) + len(self.groups)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.columns)
@@ -156,6 +168,8 @@ class LogTableModel(QAbstractTableModel):
         return None
 
     def flags(self, index: QModelIndex):
+        if index.isValid() and self.group_at(index.row()):
+            return Qt.ItemFlag.NoItemFlags  # can't be selected, and the arrow keys skip it
         f = super().flags(index)
         if index.isValid() and index.column() == 0:
             f |= Qt.ItemFlag.ItemIsUserCheckable
@@ -164,6 +178,9 @@ class LogTableModel(QAbstractTableModel):
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
+        group = self.group_at(index.row())
+        if group:
+            return group.label if role == Qt.ItemDataRole.DisplayRole and index.column() == 0 else None
         log = self.logs[index.row()]
         col = self.columns[index.column()]
         if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
@@ -178,11 +195,6 @@ class LogTableModel(QAbstractTableModel):
             return tip
         if role == Qt.ItemDataRole.ForegroundRole and log.error:
             return QColor(255, 140, 140) if _dark_theme() else QColor(Qt.GlobalColor.red)
-        if role == Qt.ItemDataRole.BackgroundRole and self.group_shading:
-            group = log.flight_group if self.group_shading == "flight" else log.overlap_group
-            if not group or group % 2 == 0:
-                return None
-            return QColor(38, 62, 100) if _dark_theme() else QColor(232, 240, 254)
         if role == SORT_ROLE:
             return col.sort(log)
         if role == Qt.ItemDataRole.DisplayRole:
@@ -195,6 +207,33 @@ class LogTableModel(QAbstractTableModel):
             self.set_checked([self.logs[index.row()]], checked)
             return True
         return False
+
+    # --- grouping -------------------------------------------------------------
+    def group_at(self, row: int) -> LogGroup | None:
+        """The group whose heading is on this row, or None for a log's row."""
+        i = row - len(self.logs)
+        return self.groups[i] if 0 <= i < len(self.groups) else None
+
+    def group_rank(self, row: int) -> int:
+        """Position of the row's group. A log that is not in a group yet comes after all of them."""
+        i = row - len(self.logs)
+        return i if i >= 0 else self._rank.get(id(self.logs[row]), len(self.groups))
+
+    def regroup(self) -> None:
+        """Work out the groups again. Refresh the proxy afterwards."""
+        groups = make_groups(self.logs, self.group_by, self.aircraft_label, self.places)
+        # Only add or remove the difference, so the list doesn't lose its scroll position.
+        first, old, new = len(self.logs), len(self.groups), len(groups)
+        if new > old:
+            self.beginInsertRows(QModelIndex(), first + old, first + new - 1)
+        elif new < old:
+            self.beginRemoveRows(QModelIndex(), first + new, first + old - 1)
+        self.groups = groups
+        self._rank = {id(log): i for i, group in enumerate(groups) for log in group.logs}
+        if new > old:
+            self.endInsertRows()
+        elif new < old:
+            self.endRemoveRows()
 
     # --- checking -------------------------------------------------------------
     def set_checked(self, logs: list[LogInfo], checked: bool) -> None:
@@ -267,13 +306,15 @@ class LogTableModel(QAbstractTableModel):
     def clear(self) -> None:
         self.beginResetModel()
         self.logs.clear()
+        self.groups = []
+        self._rank = {}
         self.checked.clear()
         self.endResetModel()
         self.checkedChanged.emit()
 
     def refresh(self) -> None:
         if self.logs:
-            self.dataChanged.emit(self.index(0, 0), self.index(len(self.logs) - 1, len(self.columns) - 1))
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, len(self.columns) - 1))
 
     def _emit_column(self, col: int) -> None:
         if self.logs:
@@ -284,7 +325,8 @@ class LogTableModel(QAbstractTableModel):
 
 
 class LogFilterProxy(QSortFilterProxyModel):
-    """Shows only the logs that pass the current ``LogFilter`` (and, optionally, only checked ones)."""
+    """Shows only the logs that pass the current ``LogFilter`` (and, optionally, only checked ones),
+    under the headings of their groups."""
 
     def __init__(self, model: LogTableModel, parent=None) -> None:
         super().__init__(parent)
@@ -293,24 +335,99 @@ class LogFilterProxy(QSortFilterProxyModel):
         self.log_model = model
         self.log_filter = LogFilter()
         self.checked_only = False
+        self.collapsed: set[object] = set()  # keys of the collapsed groups
+        self._shown: dict[object, list[LogInfo]] = {}  # group key: its logs that pass the filter
 
     def set_filter(self, log_filter: LogFilter, checked_only: bool) -> None:
         self.log_filter = log_filter
         self.checked_only = checked_only
-        self.invalidateFilter()
+        self.refresh()
 
-    def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
-        log = self.log_model.logs[source_row]
+    def refresh(self) -> None:
+        """Filter and sort again, after a change to the filter, the groups or what is checked or collapsed."""
+        self._shown = {g.key: [l for l in g.logs if self._passes(l)] for g in self.log_model.groups}
+        self.invalidate()
+
+    def _passes(self, log: LogInfo) -> bool:
         if self.checked_only and not self.log_model.is_checked(log):
             return False
         return self.log_filter.matches(log, self.log_model.aircraft_names)
 
-    def visible_logs(self) -> list[LogInfo]:
-        return [self.log_model.logs[self.mapToSource(self.index(r, 0)).row()] for r in range(self.rowCount())]
+    def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
+        model = self.log_model
+        group = model.group_at(source_row)
+        if group:
+            return bool(self._shown.get(group.key))
+        if self.collapsed:
+            rank = model.group_rank(source_row)
+            if rank < len(model.groups) and self.is_collapsed(model.groups[rank]):
+                return False
+        return self._passes(model.logs[source_row])
 
+    def log_at(self, index: QModelIndex) -> LogInfo | None:
+        """The log on this row, or None for a heading."""
+        row = self.mapToSource(index).row()
+        return self.log_model.logs[row] if 0 <= row < len(self.log_model.logs) else None
+
+    def visible_logs(self) -> list[LogInfo]:
+        """The logs that pass the filter in the order listed, including those in collapsed groups."""
+        logs: list[LogInfo] = []
+        for row in range(self.rowCount()):
+            index = self.index(row, 0)
+            group = self.group_at(index)
+            if group is None:
+                logs.append(self.log_at(index))
+            elif self.is_collapsed(group):
+                column = self.log_model.columns[max(self.sortColumn(), 0)]
+                descending = self.sortOrder() == Qt.SortOrder.DescendingOrder
+                logs += sorted(self._shown[group.key], key=column.sort, reverse=descending)
+        return logs
+
+    # --- groups -----------------------------------------------------------------
+    def group_at(self, index: QModelIndex) -> LogGroup | None:
+        return self.log_model.group_at(self.mapToSource(index).row())
+
+    def shown_in(self, group: LogGroup) -> list[LogInfo]:
+        return self._shown.get(group.key, [])
+
+    def is_collapsed(self, group: LogGroup) -> bool:
+        return group.key in self.collapsed
+
+    def set_collapsed(self, groups: list[LogGroup], collapsed: bool) -> None:
+        keys = {g.key for g in groups}
+        self.collapsed = self.collapsed | keys if collapsed else self.collapsed - keys
+        self.refresh()
+
+    def check_state(self, group: LogGroup) -> Qt.CheckState:
+        checked = {self.log_model.is_checked(l) for l in self.shown_in(group)}
+        if len(checked) == 2:
+            return Qt.CheckState.PartiallyChecked
+        return Qt.CheckState.Checked if True in checked else Qt.CheckState.Unchecked
+
+    def heading_text(self, group: LogGroup) -> str:
+        logs = self.shown_in(group)
+        text = f"{group.label}   ({len(logs)} log{'s' if len(logs) != 1 else ''}"
+        flights = len({l.flight_group for l in logs if l.flight_group})
+        if flights and self.log_model.group_by != "flight":
+            text += f", {flights} flight{'s' if flights != 1 else ''}"
+        return text + ")"
+
+    # --- sorting ----------------------------------------------------------------
     def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
-        a, b = left.data(SORT_ROLE), right.data(SORT_ROLE)
+        model = self.log_model
+        if model.groups:
+            # A group's logs stay together, below its heading, whichever way the column is sorted.
+            a, b = ((model.group_rank(i.row()), model.group_at(i.row()) is None) for i in (left, right))
+            if a != b:
+                if self.sortOrder() == Qt.SortOrder.AscendingOrder:
+                    return a < b
+                # Qt swaps left and right to sort in descending order. Keep that for the groups only
+                # when sorting by what they are grouped by, e.g. the newest day first.
+                follow = model.columns[left.column()].header in GROUPINGS[model.group_by][1]
+                last = any(r == len(model.groups) or model.groups[r].missing for r in (a[0], b[0]))
+                return a < b if follow and a[0] != b[0] and not last else a > b
+        x, y = left.data(SORT_ROLE), right.data(SORT_ROLE)
         try:
-            return a < b
+            return x < y
         except TypeError:
-            return str(a) < str(b)
+            return str(x) < str(y)
