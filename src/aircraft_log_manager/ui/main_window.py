@@ -43,7 +43,7 @@ from aircraft_log_manager import APP_NAME, __version__
 from aircraft_log_manager.cache import LogCache, file_state
 from aircraft_log_manager.filters import PARAM_PREFIX, Rule
 from aircraft_log_manager.grouping import group_flights, group_overlaps
-from aircraft_log_manager.headings import GROUPINGS, NONE, LogGroup, Place
+from aircraft_log_manager.headings import GROUPINGS, NONE, LogGroup, Place, make_groups
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
 from aircraft_log_manager.scanner import find_logs, is_online_only
@@ -54,6 +54,7 @@ from aircraft_log_manager.ui.grouped_table import GroupedTable
 from aircraft_log_manager.ui.log_details import LogDetails
 from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
+from aircraft_log_manager.ui.refolder_dialog import RefolderDialog
 from aircraft_log_manager.ui.rename_dialog import RenameDialog
 from aircraft_log_manager.ui.time_dialog import TimeDialog, load_corrections
 from aircraft_log_manager.ui.updates import Updates
@@ -254,6 +255,9 @@ class MainWindow(QMainWindow):
         action("Correct Times…", self.correct_times, "Ctrl+T", edit_menu,
                tip="Fix time zone, UTC offset or clock errors in the checked logs "
                    "(or the selected rows, or every log if neither)")
+        action("Sort Into Folders…", self.sort_into_folders, "Ctrl+Shift+F", edit_menu,
+               tip="Copy or move the checked logs (or every log shown if none are checked) into one folder "
+                   "for each day, location, aircraft or other grouping")
         action("Remove from List", self.remove_selected, "Delete", edit_menu, toolbar=False,
                tip="Remove the selected rows (or the checked logs if none are selected) from the list")
         action("Clear List", self.clear, None, edit_menu, toolbar=False)
@@ -704,6 +708,26 @@ class MainWindow(QMainWindow):
             self._logs_changed()
             self.details.set_log(self.details.log)
             self.statusBar().showMessage(f"Corrected the time of {dialog.changed} log(s).", 8000)
+
+    def sort_into_folders(self) -> None:
+        checked = self.model.checked_logs()
+        logs = checked or self.proxy.visible_logs()
+        if not logs:
+            QMessageBox.information(self, "Sort into folders", "There are no logs in the list.")
+            return
+        which = f"{len(logs)} checked log(s)" if checked else f"All {len(logs)} log(s) shown (none are checked)"
+        dialog = RefolderDialog(
+            logs, which, self.model.group_by,
+            lambda by: make_groups(self.model.logs, by, self.model.aircraft_label, self.model.places),
+            self.cache, self,
+        )
+        dialog.exec()
+        if dialog.moved:
+            self._logs_changed()
+            self.details.set_log(self.details.log)
+        if dialog.moved or dialog.copied:
+            done = f"Moved {dialog.moved}" if dialog.moved else f"Copied {dialog.copied}"
+            self.statusBar().showMessage(f"{done} log(s) into folders in {dialog.dest.text().strip()}", 8000)
 
     def remove_selected(self) -> None:
         logs = self._selected_logs() or self.model.checked_logs()
