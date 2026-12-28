@@ -64,6 +64,7 @@ Each time it starts, the app looks on GitHub for a newer version: the latest cha
 | Find a log from the map | Click its track or pin; its row is selected in the list. If several logs are there, the popup lists the others under **Also here**: click a name to select that one instead |
 | Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
 | Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |
+| Sort logs into folders by day, location, aircraft… | Tick logs, then **Logs → Sort Into Folders…** (Ctrl+Shift+F). With nothing ticked it uses every log shown |
 | Fix wrong times | Tick logs, then **Logs → Correct Times…** (Ctrl+T) |
 | Show logs under headings, e.g. one per day | Pick from **Group by** in the toolbar |
 | See what flew at the same time | Set **Group by** to **Overlapping times** |
@@ -99,6 +100,15 @@ Flight stats are worked out from GPS and battery data: altitude is relative to t
 - Clicking a column header sorts the logs inside each group. Sorting by **Start** also turns the days and months around, so the newest can come first.
 - Days and months are in this PC's time zone and include time corrections. Logs without the needed data are at the end, e.g. under *No date*.
 - **Location** groups logs that start within 1 km of each other. The heading shows coordinates until you right-click it → **Name This Location…**.
+
+### Sorting logs into folders
+
+**Sort Into Folders…** makes one folder per group in a folder you choose, e.g. `2024-06-01` for a day or `Home field` for a named location, and copies or moves the logs into them. It starts with the grouping the list is showing. The preview shows where every log goes before anything changes.
+
+- **Nothing is overwritten.** If a different log with the same name is already there, the new one gets a number, e.g. `00000001 (2).BIN`. A log that already has a copy there (same name, size and modified time) is skipped.
+- **Copy** leaves the originals alone, and the list keeps showing the originals. Online-only logs in OneDrive have to be downloaded to be copied.
+- **Move** within a drive downloads nothing. To another drive, the original is deleted only after the copy was compared with it. The list follows the logs to their new place. Folders that end up empty stay.
+- **Stop** leaves the log in progress where it was. Logs already copied or moved stay done.
 
 ### Flights: grouping .bin and .tlog files
 
