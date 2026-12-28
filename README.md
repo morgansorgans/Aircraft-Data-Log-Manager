@@ -5,7 +5,8 @@ A Windows desktop app for gathering, renaming and mapping drone / UAV flight log
 - **Reads** ArduPilot DataFlash logs (`.bin`, `.log`), MAVLink telemetry logs (`.tlog`) and PX4 logs (`.ulg`).
 - **Lists** every log in a folder (and its subfolders) with start time, duration, aircraft, vehicle, firmware, flight modes and flight stats (max altitude, max speed, distance, distance from home, battery).
 - **Filters** by file type, aircraft, search text, any flight stat or any parameter value, with a checkbox on every log to pick exactly the ones you want.
-- **Groups** the `.bin` and `.tlog` recorded during the same flight by the same aircraft.
+- **Groups** the list under headings by day, month, location, aircraft, flight and more.
+- **Matches** the `.bin` and `.tlog` recorded during the same flight by the same aircraft.
 - **Corrects** log times that are off by a time zone, a UTC offset or a wrong ground station clock.
 - **Finds overlaps**: groups logs of any aircraft that were recorded at the same time.
 - **Batch renames** selected logs with a prefix, a suffix and a name template built from data inside the log, such as its GPS start time. A preview shows every new name before anything changes.
@@ -64,7 +65,8 @@ Each time it starts, the app looks on GitHub for a newer version: the latest cha
 | Pick logs | Tick their checkboxes, or select rows and press **Space**. **Check Shown** ticks everything the filters let through, **Uncheck All** clears it |
 | Rename logs | Tick logs, then **Rename…** (F2). With nothing ticked it uses the selected rows |
 | Fix wrong times | Tick logs, then **Logs → Correct Times…** (Ctrl+T) |
-| See what flew at the same time | Click **Group by Overlap** |
+| Show logs under headings, e.g. one per day | Pick from **Group by** in the toolbar |
+| See what flew at the same time | Set **Group by** to **Overlapping times** |
 | Copy logs somewhere | Tick them, then **File → Copy Checked To Folder…** |
 | Export the list | **File → Export List to CSV…** saves the shown logs with their stats |
 | Use Google Maps | **Settings → Google Maps API Key…** ([get a key](https://developers.google.com/maps/documentation/javascript/get-api-key)). Leave it empty for the free map |
@@ -88,15 +90,25 @@ The bar above the list filters it as you type; the map follows the list.
 
 Flight stats are worked out from GPS and battery data: altitude is relative to the first GPS fix, and distance only counts while moving faster than 1 m/s so GPS drift on the ground doesn't add up.
 
+### Grouping under headings
+
+**Group by** in the toolbar (or **View → Group By**) lists the logs under a heading for each day, month, location, aircraft, flight, overlap in time, vehicle type, file type or folder. The app remembers your choice.
+
+- Click a heading to collapse or expand it. **View → Collapse All Groups** and **Expand All Groups** do it for the whole list. Collapsed logs stay on the map and still count as shown.
+- Tick a heading's checkbox to tick all of its logs that pass the filters.
+- Clicking a column header sorts the logs inside each group. Sorting by **Start** also turns the days and months around, so the newest can come first.
+- Days and months are in this PC's time zone and include time corrections. Logs without the needed data are at the end, e.g. under *No date*.
+- **Location** groups logs that start within 1 km of each other. The heading shows coordinates until you right-click it → **Name This Location…**.
+
 ### Flights: grouping .bin and .tlog files
 
 Logs recorded during the same flight get the same number in the **Flight** column, shown as e.g. `3 · bin+tlog`. Two logs are the same flight when they come from the same aircraft (same flight controller ID, or the same vehicle type if a log has no ID), their times overlap (within 2 minutes, since the `.tlog` uses the ground station's clock), and their tracks are within 2 km of each other.
 
-Click **Group by Flight** to sort the list by flight and shade each flight's rows. Right-click a log → **Check Whole Flight** ticks all of its files. To find flights that are missing a file, add the condition *Flight has files is bin* (only a `.bin`) or *is tlog*.
+Set **Group by** to **Flight** to list each flight's files under one heading. Right-click a log → **Check Whole Flight** ticks all of its files. To find flights that are missing a file, add the condition *Flight has files is bin* (only a `.bin`) or *is tlog*.
 
 ### Logs that overlap in time
 
-Click **Group by Overlap** to put logs recorded at the same time next to each other, whatever aircraft they are from. The **Overlap** column shows e.g. `2 · 3 logs, 2 flights`; logs that overlap nothing are left blank. Overlaps chain: if A overlaps B and B overlaps C, all three are one group, even if A and C don't overlap. A log's time runs from its first to its last GPS fix, so it includes time on the ground.
+Set **Group by** to **Overlapping times** to list logs recorded at the same time under one heading, whatever aircraft they are from. The **Overlap** column shows e.g. `2 · 3 logs, 2 flights`; logs that overlap nothing are left blank. Overlaps chain: if A overlaps B and B overlaps C, all three are one group, even if A and C don't overlap. A log's time runs from its first to its last GPS fix, so it includes time on the ground.
 
 Right-click a log → **Check Overlapping Logs** ticks its whole group. To list only the times when several flights were in progress, add the condition *Overlapping flights > 1*.
 

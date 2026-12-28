@@ -23,8 +23,10 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFileDialog,
     QInputDialog,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -41,12 +43,14 @@ from aircraft_log_manager import APP_NAME, __version__
 from aircraft_log_manager.cache import LogCache, file_state
 from aircraft_log_manager.filters import PARAM_PREFIX, Rule
 from aircraft_log_manager.grouping import group_flights, group_overlaps
+from aircraft_log_manager.headings import GROUPINGS, NONE, LogGroup, Place
 from aircraft_log_manager.models import LogInfo
 from aircraft_log_manager.parsers import parse_log
 from aircraft_log_manager.scanner import find_logs, is_online_only
 from aircraft_log_manager.timefix import clock_is_wrong, restore_fix
 from aircraft_log_manager.ui.filter_panel import FilterPanel
 from aircraft_log_manager.ui.folder_picker import choose_folders
+from aircraft_log_manager.ui.grouped_table import GroupedTable
 from aircraft_log_manager.ui.log_details import LogDetails
 from aircraft_log_manager.ui.log_table import LogFilterProxy, LogTableModel
 from aircraft_log_manager.ui.map_view import MapView
@@ -137,12 +141,13 @@ class MainWindow(QMainWindow):
 
         self.model = LogTableModel(self)
         self.model.aircraft_names = self._load_aircraft_names()
+        self.model.places = self._load_places()
         self.corrections = load_corrections()
         self.proxy = LogFilterProxy(self.model, self)
         self.model.checkedChanged.connect(self._on_checked_changed)
 
-        self.table = QTableView()
-        self.table.setModel(self.proxy)
+        self.table = GroupedTable(self.proxy)
+        self.table.heading_clicked.connect(self._on_heading_clicked)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(self.model.column_index("Start (local)"), Qt.SortOrder.AscendingOrder)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -199,12 +204,16 @@ class MainWindow(QMainWindow):
         self._map_timer = QTimer(self, singleShot=True, interval=300)
         self._map_timer.timeout.connect(self._update_map)
 
+        # Sorts new logs into their groups now and then while many are loading.
+        self._regroup_timer = QTimer(self, singleShot=True, interval=1000)
+        self._regroup_timer.timeout.connect(self._regroup)
+
         self._build_actions()
         self._apply_default_columns()
         for name in self._saved_param_columns():
             self.model.add_param_column(name)
         self.filters.restore(self.settings)
-        self._update_counts()
+        self.set_group_by(self.settings.value("table/group_by", NONE))
 
     # --- UI setup -------------------------------------------------------------
     def _build_actions(self) -> None:
@@ -265,17 +274,26 @@ class MainWindow(QMainWindow):
         action("Check Overlapping Logs", self.check_overlapping, None, check_menu, toolbar=False,
                tip="Tick every log in the same overlap group as the selected logs, from any aircraft")
 
-        self.group_action = QAction("Group by Flight", self, checkable=True)
-        self.group_action.setToolTip("Sort logs by flight, with the .bin and .tlog of one flight next to each other")
-        self.overlap_action = QAction("Group by Overlap", self, checkable=True)
-        self.overlap_action.setToolTip("Put logs whose times overlap next to each other, whatever aircraft they are from")
-        groupings = QActionGroup(self)
-        groupings.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
-        for a in (self.group_action, self.overlap_action):
-            groupings.addAction(a)
-            tb.addAction(a)
-            view_menu.addAction(a)
-        groupings.triggered.connect(self._update_grouping)
+        tip = "Show the logs under headings, such as one for each day or location"
+        self.group_box = QComboBox()
+        self.group_box.setToolTip(tip)
+        group_menu = view_menu.addMenu("&Group By")
+        choices = QActionGroup(self)
+        self.group_actions: dict[str, QAction] = {}
+        for key, (name, _) in GROUPINGS.items():
+            self.group_box.addItem(name, key)
+            a = group_menu.addAction(name)
+            a.setCheckable(True)
+            a.triggered.connect(lambda _checked, key=key: self.set_group_by(key))
+            choices.addAction(a)
+            self.group_actions[key] = a
+        self.group_box.activated.connect(lambda i: self.set_group_by(self.group_box.itemData(i)))
+        tb.addSeparator()
+        tb.addWidget(QLabel(" Group by: "))
+        tb.addWidget(self.group_box)
+        self.collapse_action = action("Collapse All Groups", lambda: self._collapse_all(True), None, view_menu, toolbar=False)
+        self.expand_action = action("Expand All Groups", lambda: self._collapse_all(False), None, view_menu, toolbar=False)
+        view_menu.addSeparator()
         action("Add Parameter Column…", self.ask_param_column, None, view_menu, toolbar=False)
         view_menu.addAction("Columns…").setMenu(self._columns_menu())
 
@@ -329,7 +347,10 @@ class MainWindow(QMainWindow):
     def _row_menu(self, pos) -> None:
         index = self.table.indexAt(pos)
         menu = QMenu(self)
-        if index.isValid():
+        group = self.table.group_at(index)
+        if group:
+            self._fill_heading_menu(menu, group)
+        elif index.isValid():
             log = self._log_at(index)
             menu.addAction("Toggle Check on Selected").triggered.connect(self.toggle_selected)
             if log.flight_group:
@@ -348,6 +369,19 @@ class MainWindow(QMainWindow):
         menu.addAction("Check All Shown").triggered.connect(self.check_shown)
         menu.addAction("Uncheck All").triggered.connect(self.uncheck_all)
         menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _fill_heading_menu(self, menu: QMenu, group: LogGroup) -> None:
+        shown = self.proxy.shown_in(group)
+        menu.addAction(f"Check These Logs ({len(shown)})").triggered.connect(lambda: self.model.set_checked(shown, True))
+        menu.addAction("Uncheck These Logs").triggered.connect(lambda: self.model.set_checked(shown, False))
+        menu.addSeparator()
+        if group.position:
+            menu.addAction("Name This Location…").triggered.connect(lambda: self.name_location(group))
+        if self.model.group_by == "aircraft":
+            menu.addAction("Name This Aircraft…").triggered.connect(lambda: self.name_aircraft(group.logs[0]))
+        menu.addAction(self.collapse_action)
+        menu.addAction(self.expand_action)
+        menu.addSeparator()
 
     def _table_key_press(self, event) -> None:
         if event.key() == Qt.Key.Key_Space and not event.modifiers():
@@ -409,6 +443,8 @@ class MainWindow(QMainWindow):
             return
         restore_fix(log, self.corrections)
         self.model.add_logs([log])
+        if self.model.group_by != NONE and not self._regroup_timer.isActive():
+            self._regroup_timer.start()
         self._pending -= 1
         self._after_step()
 
@@ -468,8 +504,10 @@ class MainWindow(QMainWindow):
 
     def _logs_changed(self) -> None:
         """Re-group flights and refresh everything that summarises the loaded logs."""
+        self._regroup_timer.stop()
         group_flights(self.model.logs)
         group_overlaps(self.model.logs)
+        self.model.regroup()
         self.model.refresh()
         counts = Counter(l.aircraft_key for l in self.model.logs)
         labels = {l.aircraft_key: self.model.aircraft_label(l) for l in self.model.logs}
@@ -486,14 +524,16 @@ class MainWindow(QMainWindow):
 
     def _on_checked_changed(self) -> None:
         if self.filters.checked_only.isChecked():
-            self.proxy.invalidateFilter()
+            self.proxy.refresh()
             self._map_timer.start()
+        self.table.viewport().update()  # the checkboxes in the headings
         self._update_counts()
 
     def _update_counts(self) -> None:
-        shown, total = self.proxy.rowCount(), len(self.model.logs)
+        visible = self.proxy.visible_logs()
+        shown, total = len(visible), len(self.model.logs)
         checked = len(self.model.checked)
-        flights = len({l.flight_group for l in self.proxy.visible_logs() if l.flight_group})
+        flights = len({l.flight_group for l in visible if l.flight_group})
         parts = [f"Showing {shown} of {total}" if shown != total else f"{total} log(s)"]
         if flights:
             parts.append(f"{flights} flight(s)")
@@ -503,18 +543,66 @@ class MainWindow(QMainWindow):
     def _update_map(self) -> None:
         self.map.set_logs(self.proxy.visible_logs())
 
-    def _update_grouping(self) -> None:
-        for action, shading, header in (
-            (self.group_action, "flight", "Flight"),
-            (self.overlap_action, "overlap", "Overlap"),
-        ):
-            if action.isChecked():
-                self.model.group_shading = shading
-                self.table.sortByColumn(self.model.column_index(header), Qt.SortOrder.AscendingOrder)
-                break
+    # --- grouping ---------------------------------------------------------------
+    def set_group_by(self, key: str) -> None:
+        """Show the logs under headings, one for each group. *key* is one of headings.GROUPINGS."""
+        if key not in GROUPINGS:
+            key = NONE
+        if key != self.model.group_by:
+            self.proxy.collapsed.clear()
+        self.model.group_by = key
+        self.group_box.setCurrentIndex(self.group_box.findData(key))
+        self.group_actions[key].setChecked(True)
+        self.collapse_action.setEnabled(key != NONE)
+        self.expand_action.setEnabled(key != NONE)
+        self.table.setShowGrid(key == NONE)  # its lines would cross the headings, so the table draws them itself
+        self.settings.setValue("table/group_by", key)
+        self._regroup()
+
+    def _regroup(self) -> None:
+        group_flights(self.model.logs)
+        group_overlaps(self.model.logs)
+        self.model.regroup()
+        self.proxy.refresh()
+        self._update_counts()
+
+    def _collapse_all(self, collapsed: bool) -> None:
+        self.proxy.set_collapsed(self.model.groups, collapsed)
+
+    def _on_heading_clicked(self, group: LogGroup, on_checkbox: bool) -> None:
+        if on_checkbox:
+            all_checked = self.proxy.check_state(group) == Qt.CheckState.Checked
+            self.model.set_checked(self.proxy.shown_in(group), not all_checked)
         else:
-            self.model.group_shading = None
-        self.model.refresh()
+            self.proxy.set_collapsed([group], not self.proxy.is_collapsed(group))
+
+    def _load_places(self) -> list[Place]:
+        try:
+            places = json.loads(self.settings.value("places", "[]") or "[]")
+            return [Place(str(name), float(lat), float(lon)) for name, lat, lon in places]
+        except (TypeError, ValueError):
+            return []
+
+    def name_location(self, group: LogGroup) -> None:
+        old = group.key[1] if group.key[0] == "place" else ""
+        lat, lon = group.position
+        name, ok = QInputDialog.getText(
+            self, "Name location",
+            f"{lat:.4f}, {lon:.4f}\nThe name applies to every log that starts within 1 km of here.\n\n"
+            "Name (leave empty to clear):",
+            QLineEdit.EchoMode.Normal, old,
+        )
+        name = name.strip()
+        if not ok or name == old:
+            return
+        if old:
+            kept = [p for p in self.model.places if p.name != old]
+            renamed = [Place(name, p.latitude, p.longitude) for p in self.model.places if p.name == old and name]
+            self.model.places = kept + renamed
+        else:
+            self.model.places.append(Place(name, lat, lon))
+        self.settings.setValue("places", json.dumps([(p.name, p.latitude, p.longitude) for p in self.model.places]))
+        self._regroup()
 
     # --- drag and drop ----------------------------------------------------------
     def dragEnterEvent(self, event) -> None:
@@ -525,12 +613,12 @@ class MainWindow(QMainWindow):
         self.load_paths([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
 
     # --- checking -----------------------------------------------------------------
-    def _log_at(self, proxy_index) -> LogInfo:
-        return self.model.logs[self.proxy.mapToSource(proxy_index).row()]
+    def _log_at(self, proxy_index) -> LogInfo | None:
+        return self.proxy.log_at(proxy_index)
 
     def _selected_logs(self) -> list[LogInfo]:
         rows = sorted({self.proxy.mapToSource(i).row() for i in self.table.selectionModel().selectedRows()})
-        return [self.model.logs[r] for r in rows]
+        return [self.model.logs[r] for r in rows if r < len(self.model.logs)]  # the rest are headings
 
     def _target_logs(self) -> list[LogInfo]:
         """Logs an action applies to: the checked ones, or the selected rows if none are checked."""
@@ -566,8 +654,8 @@ class MainWindow(QMainWindow):
 
     # --- actions ----------------------------------------------------------------
     def _on_current_changed(self, current, _previous) -> None:
-        if current.isValid():
-            log = self._log_at(current)
+        log = self._log_at(current) if current.isValid() else None
+        if log:
             self.details.set_log(log)
             if log.has_position and not self._selecting_from_map:  # the map already shows it, so don't zoom
                 self.map.select_log(str(log.path))
@@ -575,10 +663,15 @@ class MainWindow(QMainWindow):
             self.details.set_log(None)
 
     def _select_from_map(self, log_id: str) -> None:
-        row = next((r for r, l in enumerate(self.proxy.visible_logs()) if str(l.path) == log_id), None)
+        row = next((r for r, l in enumerate(self.model.logs) if str(l.path) == log_id), None)
         if row is None:
             return
-        index = self.proxy.index(row, 0)
+        rank = self.model.group_rank(row)
+        if rank < len(self.model.groups) and self.proxy.is_collapsed(self.model.groups[rank]):
+            self.proxy.set_collapsed([self.model.groups[rank]], False)
+        index = self.proxy.mapFromSource(self.model.index(row, 0))
+        if not index.isValid():
+            return  # filtered out since the map was drawn
         flags = QItemSelectionModel.SelectionFlag
         sideways = self.table.horizontalScrollBar().value()
         self._selecting_from_map = True
@@ -715,7 +808,7 @@ class MainWindow(QMainWindow):
     def name_aircraft(self, log: LogInfo | None = None) -> None:
         if not isinstance(log, LogInfo):
             current = self.table.currentIndex()
-            if not current.isValid():
+            if not current.isValid() or self._log_at(current) is None:
                 QMessageBox.information(self, "Name aircraft", "Click a log of that aircraft first.")
                 return
             log = self._log_at(current)
